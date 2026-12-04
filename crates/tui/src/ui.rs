@@ -69,18 +69,35 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let block = panel("Library").border_style(Style::new().fg(if focused { ACCENT } else { FAINT }));
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let current = match &app.stack[0].view {
-        View::Section(s) => Some(*s),
+    let current = match (&app.stack[0].view, &app.nav().view) {
+        (_, View::Search) => None,
+        (View::Section(s), _) => Some(*s),
         _ => None,
     };
     let icons = ["♥", "≡", "◉", "✦", "◎"];
+    {
+        let r = Rect::new(inner.x, inner.y, inner.width, 1);
+        hits.sidebar.push((r, None));
+        let on = app.nav().view == View::Search;
+        let label = " ⌕ Search";
+        let pad = (inner.width as usize).saturating_sub(label.chars().count() + 2);
+        let mut line = Line::from(vec![
+            Span::styled(label, if on { Style::new().fg(ACCENT).bold() } else { Style::new().fg(TEXT) }),
+            " ".repeat(pad).into(),
+            "/ ".fg(DIM),
+        ]);
+        if on {
+            line = line.style(Style::new().bg(SEL_BG_DIM));
+        }
+        f.render_widget(Paragraph::new(line), r);
+    }
     for (i, s) in Section::ALL.iter().enumerate() {
-        let y = inner.y + i as u16 * 2;
+        let y = inner.y + 2 + i as u16 * 2;
         if y >= inner.bottom() {
             break;
         }
         let r = Rect::new(inner.x, y, inner.width, 1);
-        hits.sidebar.push((r, *s));
+        hits.sidebar.push((r, Some(*s)));
         let is_cur = current == Some(*s);
         let is_sel = focused && app.side_sel == i;
         let count = if app.refreshing.contains(s) && app.lib.count(*s) == 0 {
@@ -172,10 +189,41 @@ fn draw_content(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(if focused { ACCENT } else { FAINT }))
         .title(Line::from(title));
-    let inner = block.inner(area);
+    let mut inner = block.inner(area);
     f.render_widget(block, area);
     if can_back {
         hits.back = Rect::new(area.x + 1, area.y, 3, 1);
+    }
+
+    // Search box on top / filter line at the bottom.
+    let is_search = app.nav().view == View::Search;
+    if is_search && inner.height > 3 {
+        let r = Rect::new(inner.x, inner.y, inner.width, 1);
+        let editing = app.search.editing;
+        let q = &app.search.query;
+        let line = Line::from(vec![
+            " ⌕ ".fg(ACCENT).bold(),
+            if q.is_empty() && !editing { "press / or click to search".fg(FAINT) } else { Span::from(q.clone()).fg(TEXT).bold() },
+            if editing { "▏".fg(ACCENT) } else { "".into() },
+        ])
+        .style(Style::new().bg(if editing { SEL_BG } else { SEL_BG_DIM }));
+        f.render_widget(Paragraph::new(line), r);
+        hits.input = r;
+        inner = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
+    } else if app.nav().filtering() && inner.height > 2 {
+        let r = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
+        let n = if app.nav().filter.is_empty() { String::new() } else { format!("  {} matches", app.rows().iter().filter(|r| !matches!(r, Row::Note(_))).count()) };
+        let line = Line::from(vec![
+            " filter ".fg(ACCENT).bold(),
+            Span::from(app.nav().filter.clone()).fg(TEXT),
+            if app.nav().filter_editing { "▏".fg(ACCENT) } else { "".into() },
+            n.fg(FAINT),
+            "   esc clears".fg(FAINT),
+        ])
+        .style(Style::new().bg(SEL_BG_DIM));
+        f.render_widget(Paragraph::new(line), r);
+        hits.input = r;
+        inner.height -= 1;
     }
 
     let height = inner.height as usize;
@@ -236,6 +284,11 @@ fn subtitle(app: &App) -> String {
         View::Album(a) => format!("{} · {} · {} tracks", a.artists.join(", "), a.year, a.total),
         View::Artist(_) => "releases".into(),
         View::Show(s) => format!("{} · {} episodes", s.publisher, s.total),
+        View::Search => match &app.search.remote {
+            Some(Load::Loading) => format!("{} searching Spotify", spinner()),
+            _ if app.search.query.is_empty() => String::new(),
+            _ => format!("{} library matches", app.search.local.len()),
+        },
     }
 }
 
@@ -255,7 +308,8 @@ fn render_row<'a>(r: &Row<'a>, w: usize, playing: Option<&str>) -> Line<'a> {
         Row::PlayAll => Line::from(vec![" ".into(), " ▶ Play ".fg(ratatui::style::Color::Black).bg(ACCENT).bold(), "  enter · double-click".fg(FAINT)]),
         Row::Loading => Line::from(format!(" {} loading…", spinner())).fg(DIM),
         Row::Note(t) => Line::from(format!(" {}", truncate(t, w.saturating_sub(1)))).fg(DIM).italic(),
-        Row::Track { t, n } => {
+        Row::Header(h) => Line::from(vec![" ".into(), Span::from(h.to_uppercase()).fg(ACCENT2).bold()]),
+        Row::Track { t, n, .. } => {
             let is_playing = playing == Some(t.uri.as_str());
             let num = if is_playing { format!("{:>4} ", "▶") } else { format!("{n:>4} ") };
             let time = format!(" {:>7} ", fmt_ms(t.duration_ms));
@@ -513,7 +567,17 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(Paragraph::new(format!(" {msg}")).fg(WARN), area);
         return;
     }
-    let keys = [("enter", "play/open"), ("bksp", "back"), ("space", "pause"), ("n/p", "next/prev"), ("←/→", "seek"), ("+/-", "vol"), ("u", "queue"), ("?", "help"), ("q", "quit")];
+    if app.typing() {
+        let keys = [("type", "to search"), ("↑/↓", "move"), ("enter", "go"), ("esc", "done"), ("ctrl+u", "clear")];
+        let mut spans = vec![Span::from(" ")];
+        for (k, d) in keys {
+            spans.push(k.fg(ACCENT).bold());
+            spans.push(format!(" {d}  ").fg(DIM));
+        }
+        f.render_widget(Paragraph::new(Line::from(spans)), area);
+        return;
+    }
+    let keys = [("/", "search"), ("f", "filter"), ("enter", "play/open"), ("bksp", "back"), ("space", "pause"), ("n/p", "next/prev"), ("←/→", "seek"), ("+/-", "vol"), ("u", "queue"), ("?", "help"), ("q", "quit")];
     let mut spans = vec![Span::from(" ")];
     for (k, d) in keys {
         spans.push(k.fg(ACCENT).bold());
@@ -530,6 +594,8 @@ fn draw_help(f: &mut Frame) {
         ("backspace  esc", "back"),
         ("tab", "switch sidebar / list"),
         ("1-5", "Liked · Playlists · Albums · Artists · Podcasts"),
+        ("/", "search library + Spotify"),
+        ("f", "filter this list (fuzzy)"),
         ("u", "show/hide Up Next"),
         ("", ""),
         ("Playback", ""),

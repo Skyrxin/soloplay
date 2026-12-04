@@ -372,3 +372,38 @@ mod tests {
         assert_eq!(parse_episode(&e).unwrap().resume_ms, 3);
     }
 }
+
+// ------------------------------------------------------------------ search
+
+#[derive(Clone, Debug, Default)]
+pub struct SearchResults {
+    pub tracks: Vec<Track>,
+    pub artists: Vec<Artist>,
+    pub albums: Vec<Album>,
+    pub playlists: Vec<Playlist>,
+    pub shows: Vec<Show>,
+}
+
+impl SearchResults {
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty() && self.artists.is_empty() && self.albums.is_empty() && self.playlists.is_empty() && self.shows.is_empty()
+    }
+}
+
+/// Search all of Spotify (new apps get at most 10 per type).
+pub async fn search(api: &WebApi, query: &str, me: &str) -> Result<SearchResults> {
+    let mut u = url::Url::parse("https://api.spotify.com/v1/search")?;
+    u.query_pairs_mut()
+        .append_pair("q", query)
+        .append_pair("type", "track,artist,album,playlist,show")
+        .append_pair("limit", "10");
+    let v = api.get(u.as_str()).await?;
+    let items = |k: &str| v[k]["items"].as_array().cloned().unwrap_or_default();
+    Ok(SearchResults {
+        tracks: items("tracks").iter().filter_map(parse_track).collect(),
+        artists: items("artists").iter().filter_map(parse_artist).collect(),
+        albums: items("albums").iter().filter_map(parse_album).collect(),
+        playlists: items("playlists").iter().filter_map(|p| parse_playlist(p, me)).collect(),
+        shows: items("shows").iter().filter_map(parse_show).collect(),
+    })
+}

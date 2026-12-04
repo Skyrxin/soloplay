@@ -2,7 +2,7 @@
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position as Pt, Rect};
-use soloplay_core::library::{Album, Artist, Episode, Library, Playlist, PlaylistTracks, Section, Show};
+use soloplay_core::library::{Album, Artist, Episode, Library, Playlist, PlaylistTracks, SearchResults, Section, Show};
 use soloplay_core::{AuthState, Command, Event, Playback, Position, QueueEntry, Repeat, Status, Track};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 const SEEK_STEP_MS: i64 = 5_000;
 const VOL_STEP: i16 = 5;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Conn {
@@ -32,6 +33,7 @@ pub enum View {
     Album(Album),
     Artist(Artist),
     Show(Show),
+    Search,
 }
 
 impl View {
@@ -42,6 +44,7 @@ impl View {
             View::Album(a) => a.name.clone(),
             View::Artist(a) => a.name.clone(),
             View::Show(s) => s.name.clone(),
+            View::Search => "Search".to_owned(),
         }
     }
 }
@@ -50,6 +53,42 @@ pub struct Nav {
     pub view: View,
     pub sel: usize,
     pub scroll: usize,
+    /// Fuzzy filter typed with `f`.
+    pub filter: String,
+    pub filter_editing: bool,
+    /// Indices into the unfiltered rows, best match first.
+    hits: Vec<usize>,
+}
+
+impl Nav {
+    pub fn new(view: View) -> Self {
+        Self { view, sel: 0, scroll: 0, filter: String::new(), filter_editing: false, hits: Vec::new() }
+    }
+    pub fn filtering(&self) -> bool {
+        self.filter_editing || !self.filter.is_empty()
+    }
+}
+
+/// How a track row should be played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackCtx {
+    /// Within the current view's context (playlist, album, liked songs).
+    View,
+    /// Within Liked Songs (library matches in search).
+    Liked,
+    /// On its own (Spotify search results).
+    Single,
+}
+
+#[derive(Default)]
+pub struct SearchState {
+    pub query: String,
+    pub editing: bool,
+    /// Library matches: (kind, index into the library vec).
+    pub local: Vec<(Section, usize)>,
+    pub remote: Option<Load<SearchResults>>,
+    seq: u64,
+    due: Option<Instant>,
 }
 
 #[derive(Clone, Debug)]
@@ -62,7 +101,8 @@ pub enum Load<T> {
 /// One line of the content list.
 pub enum Row<'a> {
     PlayAll,
-    Track { t: &'a Track, n: usize },
+    Header(&'static str),
+    Track { t: &'a Track, n: usize, ctx: TrackCtx },
     Playlist(&'a Playlist),
     Album(&'a Album),
     Artist(&'a Artist),
@@ -82,6 +122,7 @@ pub enum Effect {
     OpenAlbum(Album),
     OpenArtist(Artist),
     OpenShow(Show),
+    Search { query: String, seq: u64, me: String },
 }
 
 /// Results from background Web API tasks.
@@ -98,6 +139,7 @@ pub enum LibMsg {
     Episodes(String, Result<Vec<Episode>, String>),
     ApiUnavailable(String),
     PlayFailed(String),
+    Search(u64, Result<SearchResults, String>),
 }
 
 /// Clickable regions, filled in by the renderer each frame.
@@ -111,7 +153,9 @@ pub struct Hits {
     pub progress: Rect,
     pub volume: Rect,
     pub queue: Rect,
-    pub sidebar: Vec<(Rect, Section)>,
+    /// `None` = the Search entry.
+    pub sidebar: Vec<(Rect, Option<Section>)>,
+    pub input: Rect,
     /// First visible content row; rows are 1 line each.
     pub content_rows: Rect,
     pub content: Rect,
@@ -146,6 +190,7 @@ pub struct App {
     last_click: Option<(Instant, u16)>,
     /// True when the library changed and should be written to the cache.
     pub lib_dirty: bool,
+    pub search: SearchState,
 }
 
 impl App {
@@ -172,10 +217,11 @@ impl App {
             episodes: HashMap::new(),
             focus: Focus::Content,
             side_sel: 0,
-            stack: vec![Nav { view: View::Section(Section::Liked), sel: 0, scroll: 0 }],
+            stack: vec![Nav::new(View::Section(Section::Liked))],
             show_queue: true,
             last_click: None,
             lib_dirty: false,
+            search: SearchState::default(),
         }
     }
 
@@ -204,6 +250,30 @@ impl App {
         self.pb.as_ref().is_some_and(|p| p.status == Status::Playing)
             || matches!(self.conn, Conn::Starting)
             || !self.refreshing.is_empty()
+            || self.search.due.is_some()
+            || matches!(self.search.remote, Some(Load::Loading))
+    }
+
+    /// True while a text field has the keyboard.
+    pub fn typing(&self) -> bool {
+        (self.nav().view == View::Search && self.search.editing) || self.nav().filter_editing
+    }
+
+    /// The debounced Spotify search, once it's due.
+    pub fn take_due_search(&mut self) -> Option<Effect> {
+        let due = self.search.due?;
+        if due > Instant::now() {
+            return None;
+        }
+        self.search.due = None;
+        let q = self.search.query.trim().to_owned();
+        if q.is_empty() {
+            self.search.remote = None;
+            return None;
+        }
+        self.search.seq += 1;
+        self.search.remote = Some(Load::Loading);
+        Some(Effect::Search { query: q, seq: self.search.seq, me: self.lib.user_id.clone() })
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
@@ -221,13 +291,28 @@ impl App {
             View::Album(a) => Some(a.uri.clone()),
             View::Artist(a) => Some(a.uri.clone()),
             View::Show(s) => Some(s.uri.clone()),
+            View::Search => None,
         }
     }
 
+    /// Rows of the current view, filtered and ranked if a filter is set.
     pub fn rows(&self) -> Vec<Row<'_>> {
+        let nav = self.nav();
+        if nav.filter.is_empty() {
+            return self.rows_all();
+        }
+        let mut all: Vec<Option<Row<'_>>> = self.rows_all().into_iter().map(Some).collect();
+        let mut out: Vec<Row<'_>> = nav.hits.iter().filter_map(|&i| all.get_mut(i).and_then(Option::take)).collect();
+        if out.is_empty() {
+            out.push(Row::Note(format!("Nothing here matches “{}”", nav.filter)));
+        }
+        out
+    }
+
+    fn rows_all(&self) -> Vec<Row<'_>> {
         fn tracks(v: &[Track]) -> Vec<Row<'_>> {
             let mut r = vec![Row::PlayAll];
-            r.extend(v.iter().enumerate().map(|(i, t)| Row::Track { t, n: i + 1 }));
+            r.extend(v.iter().enumerate().map(|(i, t)| Row::Track { t, n: i + 1, ctx: TrackCtx::View }));
             r
         }
         let load_rows = |state: Option<&Load<()>>| match state {
@@ -275,7 +360,181 @@ impl App {
                 Some(Load::Failed(e)) => load_rows(Some(&Load::Failed(e.clone()))),
                 _ => vec![Row::Loading],
             },
+            View::Search => self.search_rows(),
         }
+    }
+
+    fn search_rows(&self) -> Vec<Row<'_>> {
+        let s = &self.search;
+        let mut rows = Vec::new();
+        if s.query.trim().is_empty() {
+            rows.push(Row::Note("Type to search your library and all of Spotify.".into()));
+            rows.push(Row::Note("Library matches appear instantly; Spotify results follow.".into()));
+            return rows;
+        }
+        if !s.local.is_empty() {
+            rows.push(Row::Header("In your library"));
+            for (sec, i) in &s.local {
+                rows.push(match sec {
+                    Section::Liked => Row::Track { t: &self.lib.liked[*i], n: i + 1, ctx: TrackCtx::Liked },
+                    Section::Playlists => Row::Playlist(&self.lib.playlists[*i]),
+                    Section::Albums => Row::Album(&self.lib.albums[*i]),
+                    Section::Artists => Row::Artist(&self.lib.artists[*i]),
+                    Section::Podcasts => Row::Show(&self.lib.shows[*i]),
+                });
+            }
+        }
+        rows.push(Row::Header("On Spotify"));
+        match &s.remote {
+            None | Some(Load::Loading) => rows.push(Row::Loading),
+            Some(Load::Failed(e)) => rows.push(Row::Note(format!("Search failed: {e}"))),
+            Some(Load::Ready(r)) if r.is_empty() => rows.push(Row::Note("No results.".into())),
+            Some(Load::Ready(r)) => {
+                rows.extend(r.tracks.iter().enumerate().map(|(i, t)| Row::Track { t, n: i + 1, ctx: TrackCtx::Single }));
+                rows.extend(r.artists.iter().map(Row::Artist));
+                rows.extend(r.albums.iter().map(Row::Album));
+                rows.extend(r.playlists.iter().map(Row::Playlist));
+                rows.extend(r.shows.iter().map(Row::Show));
+            }
+        }
+        rows
+    }
+
+    // ------------------------------------------------------------ fuzzy matching
+
+    fn row_text(r: &Row<'_>) -> Option<String> {
+        Some(match r {
+            Row::Track { t, .. } => format!("{} {} {}", t.title, t.artists_joined(), t.album),
+            Row::Playlist(p) => format!("{} {}", p.name, p.owner),
+            Row::Album(a) => format!("{} {} {}", a.name, a.artists.join(" "), a.year),
+            Row::Artist(a) => a.name.clone(),
+            Row::Show(s) => format!("{} {}", s.name, s.publisher),
+            Row::Episode(e) => e.name.clone(),
+            _ => return None,
+        })
+    }
+
+    /// Recompute the current view's filter hits.
+    fn refilter(&mut self) {
+        let q = self.nav().filter.clone();
+        if q.is_empty() {
+            self.nav_mut().hits.clear();
+            return;
+        }
+        let texts: Vec<Option<String>> = self.rows_all().iter().map(Self::row_text).collect();
+        let hits = fuzzy_rank(&q, texts.iter().enumerate().filter_map(|(i, t)| Some((i, t.as_deref()?))), usize::MAX);
+        let nav = self.nav_mut();
+        nav.hits = hits;
+        nav.sel = 0;
+        nav.scroll = 0;
+    }
+
+    /// Recompute library matches for the search query (instant, local).
+    fn research(&mut self) {
+        let q = self.search.query.trim().to_owned();
+        self.search.local.clear();
+        if q.is_empty() {
+            self.search.due = None;
+            self.search.remote = None;
+            return;
+        }
+        let lib = &self.lib;
+        let mut local = Vec::new();
+        let mut add = |sec: Section, items: Vec<String>, max: usize| {
+            let hits = fuzzy_rank(&q, items.iter().enumerate().map(|(i, s)| (i, s.as_str())), max);
+            local.extend(hits.into_iter().map(|i| (sec, i)));
+        };
+        add(Section::Liked, lib.liked.iter().map(|t| format!("{} {} {}", t.title, t.artists_joined(), t.album)).collect(), 8);
+        add(Section::Artists, lib.artists.iter().map(|a| a.name.clone()).collect(), 3);
+        add(Section::Playlists, lib.playlists.iter().map(|p| format!("{} {}", p.name, p.owner)).collect(), 4);
+        add(Section::Albums, lib.albums.iter().map(|a| format!("{} {}", a.name, a.artists.join(" "))).collect(), 4);
+        add(Section::Podcasts, lib.shows.iter().map(|s| format!("{} {}", s.name, s.publisher)).collect(), 2);
+        self.search.local = local;
+        self.search.due = Some(Instant::now() + SEARCH_DEBOUNCE);
+        let nav = self.nav_mut();
+        nav.sel = 0;
+        nav.scroll = 0;
+    }
+
+    fn open_search(&mut self) {
+        if self.nav().view != View::Search {
+            self.stack.push(Nav::new(View::Search));
+        }
+        self.focus = Focus::Content;
+        self.search.editing = true;
+    }
+
+    /// Keys while a text field (search box or filter) has focus.
+    fn on_typing_key(&mut self, k: KeyEvent) -> Vec<Effect> {
+        let search = self.nav().view == View::Search && self.search.editing;
+        let page = self.hits.content_rows.height.max(1) as isize;
+        match k.code {
+            KeyCode::Char(c) if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                if search {
+                    self.search.query.push(c);
+                    self.research();
+                } else {
+                    self.nav_mut().filter.push(c);
+                    self.refilter();
+                }
+            }
+            KeyCode::Backspace => {
+                if search {
+                    if self.search.query.pop().is_none() {
+                        self.search.editing = false;
+                        self.back();
+                    }
+                    self.research();
+                } else if self.nav_mut().filter.pop().is_none() {
+                    self.nav_mut().filter_editing = false;
+                } else {
+                    self.refilter();
+                }
+            }
+            KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                if search {
+                    self.search.query.clear();
+                    self.research();
+                } else {
+                    self.nav_mut().filter.clear();
+                    self.refilter();
+                }
+            }
+            KeyCode::Esc => {
+                if search {
+                    self.search.editing = false;
+                    if self.search.query.is_empty() {
+                        self.back();
+                    }
+                } else {
+                    let nav = self.nav_mut();
+                    nav.filter.clear();
+                    nav.filter_editing = false;
+                    self.refilter();
+                }
+            }
+            KeyCode::Enter => {
+                if search {
+                    // Jump into the results at the first playable row.
+                    self.search.editing = false;
+                    let first = self.rows().iter().position(|r| !matches!(r, Row::Header(_) | Row::Note(_) | Row::Loading)).unwrap_or(0);
+                    self.nav_mut().sel = first;
+                } else {
+                    self.nav_mut().filter_editing = false;
+                    return self.activate();
+                }
+            }
+            KeyCode::Tab => {
+                self.search.editing = false;
+                self.nav_mut().filter_editing = false;
+            }
+            KeyCode::Down => self.move_sel(1),
+            KeyCode::Up => self.move_sel(-1),
+            KeyCode::PageDown => self.move_sel(page),
+            KeyCode::PageUp => self.move_sel(-page),
+            _ => {}
+        }
+        vec![]
     }
 
     fn empty_rows(&self, s: Section) -> Vec<Row<'_>> {
@@ -297,11 +556,11 @@ impl App {
             let mut n = 0;
             if let Some(t) = self.pb.as_ref().and_then(|pb| pb.item.as_ref()) {
                 n += 1;
-                rows.push(Row::Track { t, n });
+                rows.push(Row::Track { t, n, ctx: TrackCtx::View });
             }
             for e in self.upcoming.iter().filter(|e| e.source == "context") {
                 n += 1;
-                rows.push(Row::Track { t: &e.track, n });
+                rows.push(Row::Track { t: &e.track, n, ctx: TrackCtx::View });
             }
             rows.push(Row::Note("Shown from what's playing now: Spotify only lets new apps".into()));
             rows.push(Row::Note("list the songs of playlists you own.".into()));
@@ -362,6 +621,16 @@ impl App {
                 self.toast(e);
             }
             LibMsg::PlayFailed(e) => self.toast(format!("Couldn't play: {e}")),
+            LibMsg::Search(seq, r) => {
+                if seq == self.search.seq {
+                    self.search.remote = Some(r.map_or_else(Load::Failed, Load::Ready));
+                }
+            }
+        }
+        if !self.nav().filter.is_empty() {
+            let sel = self.nav().sel;
+            self.refilter();
+            self.nav_mut().sel = sel;
         }
         self.clamp_sel();
     }
@@ -478,12 +747,12 @@ impl App {
     fn open_section(&mut self, i: usize) {
         self.side_sel = i;
         let s = Section::ALL[i];
-        self.stack = vec![Nav { view: View::Section(s), sel: 0, scroll: 0 }];
+        self.stack = vec![Nav::new(View::Section(s))];
         self.focus = Focus::Content;
     }
 
     fn push(&mut self, view: View) {
-        self.stack.push(Nav { view, sel: 0, scroll: 0 });
+        self.stack.push(Nav::new(view));
         self.focus = Focus::Content;
     }
 
@@ -518,15 +787,16 @@ impl App {
         }
         let sel = self.nav().sel;
         let ctx = self.context_uri();
-        enum Act { None, Play(String, Option<String>), Open(View), NeedsUser }
+        enum Act { None, Play(String, Option<String>), Single(String), Open(View), NeedsUser }
         let act = match self.rows().get(sel) {
             Some(Row::PlayAll) => match &ctx {
                 Some(c) => Act::Play(c.clone(), None),
                 None => Act::NeedsUser,
             },
-            Some(Row::Track { t, .. }) => match &ctx {
-                Some(c) => Act::Play(c.clone(), Some(t.uri.clone())),
-                None => Act::Play(t.uri.clone(), None),
+            Some(Row::Track { t, ctx: tctx, .. }) => match (tctx, &ctx) {
+                (TrackCtx::Liked, _) if !self.lib.user_id.is_empty() => Act::Play(self.lib.liked_uri(), Some(t.uri.clone())),
+                (TrackCtx::View, Some(c)) => Act::Play(c.clone(), Some(t.uri.clone())),
+                _ => Act::Single(t.uri.clone()),
             },
             Some(Row::Episode(e)) => Act::Play(ctx.clone().unwrap_or_else(|| e.uri.clone()), Some(e.uri.clone())),
             Some(Row::Playlist(p)) => Act::Open(View::Playlist((*p).clone())),
@@ -537,6 +807,7 @@ impl App {
         };
         match act {
             Act::Play(context, offset) => vec![Effect::Play { context, offset }],
+            Act::Single(uri) => vec![Effect::Soloist(Command::Play(Some(uri)))],
             Act::NeedsUser => {
                 self.toast("Still loading your account, try again in a second.");
                 vec![]
@@ -559,7 +830,7 @@ impl App {
                         self.episodes.entry(s.id.clone()).or_insert(Load::Loading);
                         Effect::OpenShow(s.clone())
                     }
-                    View::Section(_) => unreachable!(),
+                    View::Section(_) | View::Search => unreachable!(),
                 };
                 self.push(view);
                 vec![eff]
@@ -586,6 +857,13 @@ impl App {
             if !matches!(k.code, KeyCode::Char('q')) {
                 return vec![];
             }
+        }
+        if ctrl && k.code == KeyCode::Char('c') {
+            self.quit = true;
+            return vec![];
+        }
+        if self.typing() {
+            return self.on_typing_key(k);
         }
         let big = self.pb.as_ref().map(|p| p.actions.seek_step_ms as i64).unwrap_or(15_000);
         let page = self.hits.content_rows.height.max(1) as isize;
@@ -627,8 +905,18 @@ impl App {
                 self.focus = if self.focus == Focus::Sidebar { Focus::Content } else { Focus::Sidebar };
                 vec![]
             }
+            KeyCode::Char('/') => { self.open_search(); vec![] }
+            KeyCode::Char('f') if self.nav().view != View::Search => {
+                self.focus = Focus::Content;
+                self.nav_mut().filter_editing = true;
+                vec![]
+            }
+            KeyCode::Char('i') if self.nav().view == View::Search => { self.search.editing = true; vec![] }
             KeyCode::Backspace | KeyCode::Esc => {
-                if !self.back() {
+                if !self.nav().filter.is_empty() {
+                    self.nav_mut().filter.clear();
+                    self.refilter();
+                } else if !self.back() {
                     self.focus = Focus::Sidebar;
                 }
                 vec![]
@@ -670,8 +958,21 @@ impl App {
                     return self.volume_at(m.column);
                 }
                 if let Some((_, s)) = h.sidebar.iter().find(|(r, _)| r.contains(p)) {
-                    let i = Section::ALL.iter().position(|x| x == s).unwrap_or(0);
-                    self.open_section(i);
+                    match s {
+                        Some(s) => {
+                            let i = Section::ALL.iter().position(|x| x == s).unwrap_or(0);
+                            self.open_section(i);
+                        }
+                        None => self.open_search(),
+                    }
+                    return vec![];
+                }
+                if h.input.contains(p) {
+                    if self.nav().view == View::Search {
+                        self.search.editing = true;
+                    } else {
+                        self.nav_mut().filter_editing = true;
+                    }
                     return vec![];
                 }
                 if h.content_rows.contains(p) {
@@ -753,5 +1054,34 @@ impl App {
 
     pub fn repeat(&self) -> Repeat {
         self.pb.as_ref().map(|p| p.repeat).unwrap_or_default()
+    }
+}
+
+/// Rank `(index, text)` items against `query` (fzf-style fuzzy matching);
+/// returns the best `max` indices, best first, ties in original order.
+pub fn fuzzy_rank<'a>(query: &str, items: impl Iterator<Item = (usize, &'a str)>, max: usize) -> Vec<usize> {
+    use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+    use nucleo_matcher::{Config, Matcher, Utf32Str};
+    let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut buf = Vec::new();
+    let mut scored: Vec<(u32, usize)> = items
+        .filter_map(|(i, text)| pattern.score(Utf32Str::new(text, &mut buf), &mut matcher).map(|s| (s, i)))
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.into_iter().take(max).map(|(_, i)| i).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_ranks_best_first() {
+        let items = ["Lil Peep downtown", "Young Thug Power", "Young Stoner Life Slam the Door", "Thug Life"];
+        let r = fuzzy_rank("yng thug", items.iter().enumerate().map(|(i, s)| (i, *s)), 10);
+        assert_eq!(r.first(), Some(&1));
+        assert!(!r.contains(&0));
+        assert!(fuzzy_rank("zzzz", items.iter().enumerate().map(|(i, s)| (i, *s)), 10).is_empty());
     }
 }

@@ -182,6 +182,12 @@ fn dispatch(eff: Effect, session: &Session, api: Option<&WebApi>, tx: &Unbounded
                 let _ = tx.send(LibMsg::ArtistAlbums(a.id, r));
             });
         }
+        Effect::Search { query, seq, me } => {
+            tokio::spawn(async move {
+                let r = library::search(&api, &query, &me).await.map_err(err);
+                let _ = tx.send(LibMsg::Search(seq, r));
+            });
+        }
         Effect::OpenShow(s) => {
             tokio::spawn(async move {
                 let r = library::fetch_episodes(&api, &s).await.map_err(err);
@@ -232,6 +238,9 @@ async fn run(
         }
         if app.quit {
             return Ok(());
+        }
+        if let Some(eff) = app.take_due_search() {
+            dispatch(eff, session, api.as_ref(), &lib_tx);
         }
         term.draw(|f| ui::draw(f, &mut app))?;
     }

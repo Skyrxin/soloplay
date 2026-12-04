@@ -450,3 +450,23 @@ the real account:
 
 **Measured:** cached library on screen in under 250 ms from launch, about
 4 MB RSS, cold sync 3 s, warm sync about 0.25 s.
+
+## 14. Milestone 4 — done (2026-12-04)
+
+**Search** (`/`, or click "⌕ Search" in the sidebar)
+- Library matches appear instantly, ranked by `nucleo-matcher` (the
+  fzf-style engine Helix uses): up to 8 liked songs, 3 artists, 4 playlists,
+  4 albums and 2 podcasts.
+- Spotify search runs 250 ms after you stop typing: one request for
+  `type=track,artist,album,playlist,show` with `limit=10` (the dev-mode
+  maximum), about 0.7 s. Out-of-date replies are discarded by sequence number.
+- Playing a library match starts it within Liked Songs; a Spotify result
+  plays on its own. Enter moves from the box to the results, Esc leaves the
+  box, and Backspace on an empty box goes back.
+
+**Filter** (`f` on any list)
+- Fuzzy-filters and ranks the current list as you type, shown in a line at
+  the bottom with the match count. Enter plays or opens, Esc clears.
+- The filter is per view, so each list keeps its own.
+
+**Measured:** about 4.6 MB RSS; filtering 946 songs feels instant.
