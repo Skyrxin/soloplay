@@ -140,6 +140,7 @@ pub enum LibMsg {
     ApiUnavailable(String),
     PlayFailed(String),
     Search(u64, Result<SearchResults, String>),
+    Art(String, Option<(std::sync::Arc<image::DynamicImage>, std::path::PathBuf)>),
 }
 
 /// Clickable regions, filled in by the renderer each frame.
@@ -191,13 +192,18 @@ pub struct App {
     /// True when the library changed and should be written to the cache.
     pub lib_dirty: bool,
     pub search: SearchState,
-    /// Desktop notification on track change.
-    pub notify: bool,
+    pub cfg: soloplay_core::Config,
+    /// Config changed (theme etc.) and should be saved.
+    pub cfg_dirty: bool,
+    pub theme_idx: usize,
+    pub art: Option<crate::art::Art>,
+    art_accent: Option<(ratatui::style::Color, ratatui::style::Color)>,
 }
 
 impl App {
-    pub fn new(device_name: String, lib: Library, api_expected: bool) -> Self {
-        Self {
+    pub fn new(device_name: String, lib: Library, api_expected: bool, cfg: soloplay_core::Config, art: Option<crate::art::Art>) -> Self {
+        let theme_idx = crate::theme::by_name(&cfg.theme);
+        let app = Self {
             device_name,
             conn: Conn::Starting,
             auth: None,
@@ -224,8 +230,63 @@ impl App {
             last_click: None,
             lib_dirty: false,
             search: SearchState::default(),
-            notify: true,
+            cfg,
+            cfg_dirty: false,
+            theme_idx,
+            art,
+            art_accent: None,
+        };
+        app.apply_theme();
+        app
+    }
+
+    pub fn apply_theme(&self) {
+        let mut pal = crate::theme::THEMES[self.theme_idx].pal;
+        if self.cfg.dynamic_accent {
+            if let Some((a, a2)) = self.art_accent {
+                pal.accent = a;
+                pal.accent2 = a2;
+            }
         }
+        crate::theme::set(pal);
+    }
+
+    /// Cover URL for the current track. The 640 px version, so it can be
+    /// scaled down to fill the card (images are never scaled up).
+    pub fn art_url(&self) -> String {
+        let Some(t) = self.pb.as_ref().and_then(|p| p.item.as_ref()) else { return String::new() };
+        t.cover("large").or(t.cover("xlarge")).or(t.cover("default")).or(t.cover("small")).unwrap_or_default().to_owned()
+    }
+
+    /// New art arrived for `url`.
+    pub fn on_art(&mut self, url: String, img: Option<std::sync::Arc<image::DynamicImage>>) {
+        let Some(art) = self.art.as_mut() else { return };
+        if url != art.wanted {
+            return;
+        }
+        match img {
+            Some(img) => {
+                self.art_accent = crate::theme::accent_from_image(&img);
+                art.set_image(url, img);
+            }
+            None => self.art_accent = None,
+        }
+        self.apply_theme();
+    }
+
+    fn cycle_theme(&mut self) {
+        self.theme_idx = (self.theme_idx + 1) % crate::theme::THEMES.len();
+        self.cfg.theme = crate::theme::THEMES[self.theme_idx].name.to_owned();
+        self.cfg_dirty = true;
+        self.apply_theme();
+        self.toast(format!("Theme: {}  (T toggles album-art accent)", self.cfg.theme));
+    }
+
+    fn toggle_dynamic_accent(&mut self) {
+        self.cfg.dynamic_accent = !self.cfg.dynamic_accent;
+        self.cfg_dirty = true;
+        self.apply_theme();
+        self.toast(if self.cfg.dynamic_accent { "Accent follows album art" } else { "Accent from theme" });
     }
 
     pub fn logged_in(&self) -> bool {
@@ -624,6 +685,7 @@ impl App {
                 self.toast(e);
             }
             LibMsg::PlayFailed(e) => self.toast(format!("Couldn't play: {e}")),
+            LibMsg::Art(..) => {}
             LibMsg::Search(seq, r) => {
                 if seq == self.search.seq {
                     self.search.remote = Some(r.map_or_else(Load::Failed, Load::Ready));
@@ -966,6 +1028,8 @@ impl App {
             }
             KeyCode::Char(c @ '1'..='5') => { self.open_section(c as usize - '1' as usize); vec![] }
             KeyCode::Char('u') => { self.show_queue = !self.show_queue; vec![] }
+            KeyCode::Char('t') => { self.cycle_theme(); vec![] }
+            KeyCode::Char('T') => { self.toggle_dynamic_accent(); vec![] }
             _ => vec![],
         }
     }

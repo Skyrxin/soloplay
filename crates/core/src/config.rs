@@ -15,11 +15,28 @@ pub struct Config {
     pub redirect_uri: String,
     /// Spotify Connect name shown in Spotify apps.
     pub device_name: Option<String>,
+    /// soloplay, catppuccin, dracula, gruvbox, nord, tokyo-night
+    pub theme: String,
+    /// Tint the accent color from the current album art.
+    pub dynamic_accent: bool,
+    /// Desktop notification when the track changes.
+    pub notifications: bool,
+    /// Show album art (needs a terminal with kitty/sixel/iTerm2 graphics for
+    /// full quality; otherwise drawn with half-blocks).
+    pub album_art: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { client_id: None, redirect_uri: DEFAULT_REDIRECT_URI.into(), device_name: None }
+        Self {
+            client_id: None,
+            redirect_uri: DEFAULT_REDIRECT_URI.into(),
+            device_name: None,
+            theme: "soloplay".into(),
+            dynamic_accent: true,
+            notifications: true,
+            album_art: true,
+        }
     }
 }
 

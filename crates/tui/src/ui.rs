@@ -1,10 +1,11 @@
 //! Drawing. Pure function of App state; records clickable regions in `app.hits`.
 
+use crate::theme::p;
 use crate::app::{App, Conn, Focus, Hits, Load, Row, View};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Flex, Layout, Rect},
-    style::{Color, Modifier, Style, Stylize},
+    style::{Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
@@ -12,15 +13,6 @@ use soloplay_core::library::{PlaylistTracks, Section};
 use soloplay_core::{Repeat, Status};
 
 // Palette (themes arrive in milestone 5).
-pub const ACCENT: Color = Color::Rgb(180, 140, 255);
-pub const ACCENT2: Color = Color::Rgb(120, 220, 200);
-pub const TEXT: Color = Color::Rgb(225, 225, 240);
-pub const DIM: Color = Color::Rgb(120, 120, 145);
-pub const FAINT: Color = Color::Rgb(70, 70, 90);
-pub const WARN: Color = Color::Rgb(255, 190, 90);
-pub const ERR: Color = Color::Rgb(255, 110, 120);
-const SEL_BG: Color = Color::Rgb(48, 40, 78);
-const SEL_BG_DIM: Color = Color::Rgb(34, 32, 48);
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -52,8 +44,20 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_content(f, app, content, &mut hits);
     }
     if queue.width > 0 {
-        hits.queue = queue;
-        draw_queue(f, app, queue);
+        // Album art card on top of Up Next, when there's art and room.
+        let has_art = app.art.as_ref().is_some_and(|a| a.img.is_some());
+        let q = if has_art && queue.height >= 24 {
+            let rpc = app.art.as_ref().map(|a| a.rows_per_col()).unwrap_or(0.5);
+            let img_h = (((queue.width - 2) as f32) * rpc).round() as u16;
+            let h = (img_h + 4).min(queue.height * 6 / 10);
+            let [top, rest] = Layout::vertical([Constraint::Length(h), Constraint::Min(5)]).areas(queue);
+            draw_art(f, app, top);
+            rest
+        } else {
+            queue
+        };
+        hits.queue = q;
+        draw_queue(f, app, q);
     }
     draw_player(f, app, player, &mut hits);
     draw_footer(f, app, footer);
@@ -66,7 +70,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
 fn draw_sidebar(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let focused = app.focus == Focus::Sidebar;
-    let block = panel("Library").border_style(Style::new().fg(if focused { ACCENT } else { FAINT }));
+    let block = panel("Library").border_style(Style::new().fg(if focused { p().accent } else { p().faint }));
     let inner = block.inner(area);
     f.render_widget(block, area);
     let current = match (&app.stack[0].view, &app.nav().view) {
@@ -82,12 +86,12 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
         let label = " ⌕ Search";
         let pad = (inner.width as usize).saturating_sub(label.chars().count() + 2);
         let mut line = Line::from(vec![
-            Span::styled(label, if on { Style::new().fg(ACCENT).bold() } else { Style::new().fg(TEXT) }),
+            Span::styled(label, if on { Style::new().fg(p().accent).bold() } else { Style::new().fg(p().text) }),
             " ".repeat(pad).into(),
-            "/ ".fg(DIM),
+            "/ ".fg(p().dim),
         ]);
         if on {
-            line = line.style(Style::new().bg(SEL_BG_DIM));
+            line = line.style(Style::new().bg(p().sel_bg_dim));
         }
         f.render_widget(Paragraph::new(line), r);
     }
@@ -107,17 +111,17 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
         };
         let label = format!(" {} {}", icons[i], s.label());
         let pad = (inner.width as usize).saturating_sub(label.chars().count() + count.len() + 1);
-        let style = if is_cur { Style::new().fg(ACCENT).bold() } else { Style::new().fg(TEXT) };
+        let style = if is_cur { Style::new().fg(p().accent).bold() } else { Style::new().fg(p().text) };
         let mut line = Line::from(vec![
             Span::styled(label, style),
             " ".repeat(pad).into(),
-            Span::from(count).fg(if app.refreshing.contains(s) { ACCENT2 } else { DIM }),
+            Span::from(count).fg(if app.refreshing.contains(s) { p().accent2 } else { p().dim }),
             " ".into(),
         ]);
         if is_sel {
-            line = line.style(Style::new().bg(SEL_BG));
+            line = line.style(Style::new().bg(p().sel_bg));
         } else if is_cur {
-            line = line.style(Style::new().bg(SEL_BG_DIM));
+            line = line.style(Style::new().bg(p().sel_bg_dim));
         }
         f.render_widget(Paragraph::new(line), r);
     }
@@ -125,7 +129,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let hint_y = inner.bottom().saturating_sub(1);
     if hint_y > inner.y + 10 {
         f.render_widget(
-            Paragraph::new(Line::from(vec!["1-5".fg(ACCENT), " jump  ".fg(FAINT), "tab".fg(ACCENT), " focus".fg(FAINT)])),
+            Paragraph::new(Line::from(vec!["1-5".fg(p().accent), " jump  ".fg(p().faint), "tab".fg(p().accent), " focus".fg(p().faint)])),
             Rect::new(inner.x + 1, hint_y, inner.width.saturating_sub(1), 1),
         );
     }
@@ -135,23 +139,23 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
 fn draw_status(f: &mut Frame, app: &App, area: Rect) -> bool {
     let lines: Vec<Line> = match (&app.conn, app.logged_in()) {
         (Conn::Expired, _) => vec![
-            Line::from("This Soloist build has expired.").fg(ERR).bold(),
+            Line::from("This Soloist build has expired.").fg(p().err).bold(),
             Line::from(""),
-            Line::from("Quit and run  soloplay update  to get the latest build from Spotify.").fg(DIM),
+            Line::from("Quit and run  soloplay update  to get the latest build from Spotify.").fg(p().dim),
         ],
         (Conn::Down(why), _) => vec![
-            Line::from("Can't reach Soloist").fg(ERR).bold(),
+            Line::from("Can't reach Soloist").fg(p().err).bold(),
             Line::from(""),
-            Line::from(why.clone()).fg(DIM),
+            Line::from(why.clone()).fg(p().dim),
         ],
         (Conn::Up { .. }, false) if app.auth.is_some() => vec![
-            Line::from("Connect your Spotify account").fg(TEXT).bold(),
+            Line::from("Connect your Spotify account").fg(p().text).bold(),
             Line::from(""),
-            Line::from("Open Spotify on your phone or computer,").fg(DIM),
-            Line::from(vec!["tap the devices icon and choose ".fg(DIM), app.device_name.clone().fg(ACCENT).bold()]),
-            Line::from("(once per computer)").fg(FAINT),
+            Line::from("Open Spotify on your phone or computer,").fg(p().dim),
+            Line::from(vec!["tap the devices icon and choose ".fg(p().dim), app.device_name.clone().fg(p().accent).bold()]),
+            Line::from("(once per computer)").fg(p().faint),
             Line::from(""),
-            Line::from(format!("{} waiting…", spinner())).fg(DIM),
+            Line::from(format!("{} waiting…", spinner())).fg(p().dim),
         ],
         _ => return false,
     };
@@ -171,23 +175,23 @@ fn draw_content(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
     let mut title = vec![Span::from(" ")];
     let can_back = app.stack.len() > 1;
     if can_back {
-        title.push("‹ ".fg(ACCENT).bold());
+        title.push("‹ ".fg(p().accent).bold());
     }
     for (i, c) in crumbs.iter().enumerate() {
         if i > 0 {
-            title.push(" › ".fg(FAINT));
+            title.push(" › ".fg(p().faint));
         }
         let last = i + 1 == crumbs.len();
-        title.push(Span::from(truncate(c, 40)).style(if last { Style::new().fg(TEXT).bold() } else { Style::new().fg(DIM) }));
+        title.push(Span::from(truncate(c, 40)).style(if last { Style::new().fg(p().text).bold() } else { Style::new().fg(p().dim) }));
     }
     let subtitle = subtitle(app);
     if !subtitle.is_empty() {
-        title.push(format!("  {subtitle}").fg(FAINT));
+        title.push(format!("  {subtitle}").fg(p().faint));
     }
     title.push(" ".into());
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(if focused { ACCENT } else { FAINT }))
+        .border_style(Style::new().fg(if focused { p().accent } else { p().faint }))
         .title(Line::from(title));
     let mut inner = block.inner(area);
     f.render_widget(block, area);
@@ -202,11 +206,11 @@ fn draw_content(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         let editing = app.search.editing;
         let q = &app.search.query;
         let line = Line::from(vec![
-            " ⌕ ".fg(ACCENT).bold(),
-            if q.is_empty() && !editing { "press / or click to search".fg(FAINT) } else { Span::from(q.clone()).fg(TEXT).bold() },
-            if editing { "▏".fg(ACCENT) } else { "".into() },
+            " ⌕ ".fg(p().accent).bold(),
+            if q.is_empty() && !editing { "press / or click to search".fg(p().faint) } else { Span::from(q.clone()).fg(p().text).bold() },
+            if editing { "▏".fg(p().accent) } else { "".into() },
         ])
-        .style(Style::new().bg(if editing { SEL_BG } else { SEL_BG_DIM }));
+        .style(Style::new().bg(if editing { p().sel_bg } else { p().sel_bg_dim }));
         f.render_widget(Paragraph::new(line), r);
         hits.input = r;
         inner = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
@@ -214,13 +218,13 @@ fn draw_content(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         let r = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
         let n = if app.nav().filter.is_empty() { String::new() } else { format!("  {} matches", app.rows().iter().filter(|r| !matches!(r, Row::Note(_))).count()) };
         let line = Line::from(vec![
-            " filter ".fg(ACCENT).bold(),
-            Span::from(app.nav().filter.clone()).fg(TEXT),
-            if app.nav().filter_editing { "▏".fg(ACCENT) } else { "".into() },
-            n.fg(FAINT),
-            "   esc clears".fg(FAINT),
+            " filter ".fg(p().accent).bold(),
+            Span::from(app.nav().filter.clone()).fg(p().text),
+            if app.nav().filter_editing { "▏".fg(p().accent) } else { "".into() },
+            n.fg(p().faint),
+            "   esc clears".fg(p().faint),
         ])
-        .style(Style::new().bg(SEL_BG_DIM));
+        .style(Style::new().bg(p().sel_bg_dim));
         f.render_widget(Paragraph::new(line), r);
         hits.input = r;
         inner.height -= 1;
@@ -250,7 +254,7 @@ fn draw_content(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         .map(|(i, r)| {
             let line = render_row(r, w, playing.as_deref());
             if i == sel {
-                line.style(Style::new().bg(if focused { SEL_BG } else { SEL_BG_DIM }))
+                line.style(Style::new().bg(if focused { p().sel_bg } else { p().sel_bg_dim }))
             } else {
                 line
             }
@@ -265,7 +269,7 @@ fn draw_content(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         let pos = (track_h - thumb) * scroll / (n - height).max(1);
         for y in 0..track_h {
             let ch = if y >= pos && y < pos + thumb { "┃" } else { "│" };
-            let color = if y >= pos && y < pos + thumb { DIM } else { FAINT };
+            let color = if y >= pos && y < pos + thumb { p().dim } else { p().faint };
             f.render_widget(Paragraph::new(ch).fg(color), Rect::new(area.right() - 1, inner.y + y as u16, 1, 1));
         }
     }
@@ -305,10 +309,10 @@ fn columns<'a>(mut left: Vec<Span<'a>>, right: Vec<Span<'a>>, w: usize) -> Line<
 
 fn render_row<'a>(r: &Row<'a>, w: usize, playing: Option<&str>) -> Line<'a> {
     match r {
-        Row::PlayAll => Line::from(vec![" ".into(), " ▶ Play ".fg(ratatui::style::Color::Black).bg(ACCENT).bold(), "  enter · double-click".fg(FAINT)]),
-        Row::Loading => Line::from(format!(" {} loading…", spinner())).fg(DIM),
-        Row::Note(t) => Line::from(format!(" {}", truncate(t, w.saturating_sub(1)))).fg(DIM).italic(),
-        Row::Header(h) => Line::from(vec![" ".into(), Span::from(h.to_uppercase()).fg(ACCENT2).bold()]),
+        Row::PlayAll => Line::from(vec![" ".into(), " ▶ Play ".fg(p().on_accent).bg(p().accent).bold(), "  enter · double-click".fg(p().faint)]),
+        Row::Loading => Line::from(format!(" {} loading…", spinner())).fg(p().dim),
+        Row::Note(t) => Line::from(format!(" {}", truncate(t, w.saturating_sub(1)))).fg(p().dim).italic(),
+        Row::Header(h) => Line::from(vec![" ".into(), Span::from(h.to_uppercase()).fg(p().accent2).bold()]),
         Row::Track { t, n, .. } => {
             let is_playing = playing == Some(t.uri.as_str());
             let num = if is_playing { format!("{:>4} ", "▶") } else { format!("{n:>4} ") };
@@ -319,32 +323,32 @@ fn render_row<'a>(r: &Row<'a>, w: usize, playing: Option<&str>) -> Line<'a> {
             } else {
                 (room * 60 / 100, room - room * 60 / 100, 0)
             };
-            let title_style = if is_playing { Style::new().fg(ACCENT).bold() } else { Style::new().fg(TEXT) };
+            let title_style = if is_playing { Style::new().fg(p().accent).bold() } else { Style::new().fg(p().text) };
             let mut spans = vec![
-                Span::from(num).fg(if is_playing { ACCENT } else { FAINT }),
+                Span::from(num).fg(if is_playing { p().accent } else { p().faint }),
                 Span::styled(cell(&t.title, tw), title_style),
-                Span::from(cell(&t.artists_joined(), aw)).fg(DIM),
+                Span::from(cell(&t.artists_joined(), aw)).fg(p().dim),
             ];
             if alw > 0 {
-                spans.push(Span::from(cell(&t.album, alw)).fg(FAINT));
+                spans.push(Span::from(cell(&t.album, alw)).fg(p().faint));
             }
-            spans.push(Span::from(time).fg(FAINT));
+            spans.push(Span::from(time).fg(p().faint));
             Line::from(spans)
         }
-        Row::Playlist(p) => columns(
-            vec![" ≡ ".fg(ACCENT2), Span::from(cell(&p.name, w.saturating_sub(46).max(10))).fg(TEXT), Span::from(cell(&p.owner, 18)).fg(DIM)],
-            vec![(if p.listable { "         " } else { "followed " }).fg(FAINT), format!("{:>5} songs ", p.total).fg(FAINT)],
+        Row::Playlist(pl) => columns(
+            vec![" ≡ ".fg(p().accent2), Span::from(cell(&pl.name, w.saturating_sub(46).max(10))).fg(p().text), Span::from(cell(&pl.owner, 18)).fg(p().dim)],
+            vec![(if pl.listable { "         " } else { "followed " }).fg(p().faint), format!("{:>5} songs ", pl.total).fg(p().faint)],
             w,
         ),
         Row::Album(a) => columns(
-            vec![" ◉ ".fg(ACCENT2), Span::from(cell(&a.name, w.saturating_sub(46).max(10))).fg(TEXT), Span::from(cell(&a.artists.join(", "), 24)).fg(DIM)],
-            vec![format!("{:>4}  {:>3} tracks ", a.year, a.total).fg(FAINT)],
+            vec![" ◉ ".fg(p().accent2), Span::from(cell(&a.name, w.saturating_sub(46).max(10))).fg(p().text), Span::from(cell(&a.artists.join(", "), 24)).fg(p().dim)],
+            vec![format!("{:>4}  {:>3} tracks ", a.year, a.total).fg(p().faint)],
             w,
         ),
-        Row::Artist(a) => Line::from(vec![" ✦ ".fg(ACCENT2), Span::from(a.name.clone()).fg(TEXT)]),
+        Row::Artist(a) => Line::from(vec![" ✦ ".fg(p().accent2), Span::from(a.name.clone()).fg(p().text)]),
         Row::Show(s) => columns(
-            vec![" ◎ ".fg(ACCENT2), Span::from(cell(&s.name, w.saturating_sub(40).max(10))).fg(TEXT), Span::from(cell(&s.publisher, 22)).fg(DIM)],
-            vec![format!("{} episodes ", s.total).fg(FAINT)],
+            vec![" ◎ ".fg(p().accent2), Span::from(cell(&s.name, w.saturating_sub(40).max(10))).fg(p().text), Span::from(cell(&s.publisher, 22)).fg(p().dim)],
+            vec![format!("{} episodes ", s.total).fg(p().faint)],
             w,
         ),
         Row::Episode(e) => {
@@ -358,10 +362,10 @@ fn render_row<'a>(r: &Row<'a>, w: usize, playing: Option<&str>) -> Line<'a> {
             };
             columns(
                 vec![
-                    if is_playing { " ▶ ".fg(ACCENT) } else { "   ".into() },
-                    Span::from(cell(&e.name, w.saturating_sub(30).max(10))).style(if is_playing { Style::new().fg(ACCENT).bold() } else if e.fully_played { Style::new().fg(DIM) } else { Style::new().fg(TEXT) }),
+                    if is_playing { " ▶ ".fg(p().accent) } else { "   ".into() },
+                    Span::from(cell(&e.name, w.saturating_sub(30).max(10))).style(if is_playing { Style::new().fg(p().accent).bold() } else if e.fully_played { Style::new().fg(p().dim) } else { Style::new().fg(p().text) }),
                 ],
-                vec![format!("{}  ", e.release_date).fg(FAINT), format!("{status:>11} ").fg(if e.resume_ms > 0 && !e.fully_played { ACCENT2 } else { FAINT })],
+                vec![format!("{}  ", e.release_date).fg(p().faint), format!("{status:>11} ").fg(if e.resume_ms > 0 && !e.fully_played { p().accent2 } else { p().faint })],
                 w,
             )
         }
@@ -379,19 +383,19 @@ fn fmt_ms(ms: u64) -> String {
 }
 
 fn draw_header(f: &mut Frame, app: &App, area: Rect) {
-    let left = Line::from(vec![" ♪ ".fg(ACCENT).bold(), "soloplay".fg(TEXT).bold()]);
+    let left = Line::from(vec![" ♪ ".fg(p().accent).bold(), "soloplay".fg(p().text).bold()]);
     let status = match &app.conn {
-        Conn::Starting => vec![Span::from(spinner()).fg(WARN), " starting Soloist ".fg(DIM)],
+        Conn::Starting => vec![Span::from(spinner()).fg(p().warn), " starting Soloist ".fg(p().dim)],
         Conn::Up { owned } => {
-            let dot = if app.logged_in() { "●".fg(ACCENT2) } else { "●".fg(WARN) };
-            let mut v = vec![dot, format!(" {} ", app.device_name).fg(TEXT)];
+            let dot = if app.logged_in() { "●".fg(p().accent2) } else { "●".fg(p().warn) };
+            let mut v = vec![dot, format!(" {} ", app.device_name).fg(p().text)];
             if !owned {
-                v.push("(attached) ".fg(DIM));
+                v.push("(attached) ".fg(p().dim));
             }
             v
         }
-        Conn::Down(_) => vec![Span::from(spinner()).fg(ERR), " reconnecting ".fg(ERR)],
-        Conn::Expired => vec!["✕".fg(ERR), " Soloist expired ".fg(ERR)],
+        Conn::Down(_) => vec![Span::from(spinner()).fg(p().err), " reconnecting ".fg(p().err)],
+        Conn::Expired => vec!["✕".fg(p().err), " Soloist expired ".fg(p().err)],
     };
     f.render_widget(Paragraph::new(left), area);
     f.render_widget(Paragraph::new(Line::from(status)).alignment(Alignment::Right), area);
@@ -400,8 +404,27 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
 fn panel(title: &str) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(FAINT))
-        .title(Line::from(format!(" {title} ")).fg(DIM))
+        .border_style(Style::new().fg(p().faint))
+        .title(Line::from(format!(" {title} ")).fg(p().dim))
+}
+
+fn draw_art(f: &mut Frame, app: &mut App, area: Rect) {
+    let block = panel("Now Playing");
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let [img_area, _, info] = Layout::vertical([Constraint::Min(1), Constraint::Length(1), Constraint::Length(1)]).areas(inner);
+    if let Some(proto) = app.art.as_mut().and_then(|a| a.protocol_for(img_area)) {
+        let sz = proto.size();
+        let x = img_area.x + img_area.width.saturating_sub(sz.width) / 2;
+        let r = Rect::new(x, img_area.y, sz.width.min(img_area.width), sz.height.min(img_area.height));
+        f.render_widget(ratatui_image::Image::new(proto), r);
+    }
+    if let Some(t) = app.pb.as_ref().and_then(|p| p.item.as_ref()) {
+        let w = info.width as usize;
+        let title = truncate(&t.title, w);
+        let line = Line::from(vec![title.clone().fg(p().text).bold()]);
+        f.render_widget(Paragraph::new(line).alignment(Alignment::Center), info);
+    }
 }
 
 fn draw_queue(f: &mut Frame, app: &App, area: Rect) {
@@ -410,7 +433,7 @@ fn draw_queue(f: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(area);
     f.render_widget(block, area);
     if app.upcoming.is_empty() {
-        f.render_widget(Paragraph::new("Queue is empty").fg(FAINT).alignment(Alignment::Center), inner);
+        f.render_widget(Paragraph::new("Queue is empty").fg(p().faint).alignment(Alignment::Center), inner);
         return;
     }
     let w = inner.width as usize;
@@ -431,12 +454,12 @@ fn draw_queue(f: &mut Frame, app: &App, area: Rect) {
             let artists = truncate(&format!(" · {}", t.artists_joined()), room.saturating_sub(tw));
             let pad = room.saturating_sub(tw + unicode_width::UnicodeWidthStr::width(artists.as_str()));
             Line::from(vec![
-                num.fg(FAINT),
-                mark.fg(ACCENT2),
-                title.fg(TEXT),
-                artists.fg(DIM),
+                num.fg(p().faint),
+                mark.fg(p().accent2),
+                title.fg(p().text),
+                artists.fg(p().dim),
                 " ".repeat(pad).into(),
-                dur.fg(FAINT),
+                dur.fg(p().faint),
             ])
         })
         .collect();
@@ -476,7 +499,7 @@ fn cell(s: &str, width: usize) -> String {
 }
 
 fn draw_player(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(FAINT));
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(p().faint));
     let inner = block.inner(area);
     f.render_widget(block, area);
     let [row1, _, row3] = Layout::vertical([Constraint::Length(1); 3]).areas(inner);
@@ -487,13 +510,13 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let buffering = pb.is_some_and(|p| p.status == Status::Buffering);
 
     // --- controls, centered
-    let on = |b: bool| if b { Style::new().fg(ACCENT).bold() } else { Style::new().fg(DIM) };
+    let on = |b: bool| if b { Style::new().fg(p().accent).bold() } else { Style::new().fg(p().dim) };
     let repeat = app.repeat();
     let buttons: [(&str, Style); 5] = [
         ("⇄", on(pb.is_some_and(|p| p.shuffle))),
-        ("|◀", Style::new().fg(TEXT)),
-        (if buffering { spinner() } else if playing { "▮▮" } else { "▶" }, Style::new().fg(Color::Black).bg(ACCENT).bold()),
-        ("▶|", Style::new().fg(TEXT)),
+        ("|◀", Style::new().fg(p().text)),
+        (if buffering { spinner() } else if playing { "▮▮" } else { "▶" }, Style::new().fg(p().on_accent).bg(p().accent).bold()),
+        ("▶|", Style::new().fg(p().text)),
         (if repeat == Repeat::Track { "↻1" } else { "↻" }, on(repeat != Repeat::Off)),
     ];
     let gap = 2u16;
@@ -517,7 +540,7 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
         let title = truncate(&t.title, info_w);
         let rest = truncate(&format!(" — {}", t.artists_joined()), info_w.saturating_sub(title.chars().count()));
         f.render_widget(
-            Paragraph::new(Line::from(vec![title.fg(TEXT).bold(), rest.fg(DIM)])),
+            Paragraph::new(Line::from(vec![title.fg(p().text).bold(), rest.fg(p().dim)])),
             Rect::new(row1.x, row1.y, info_w as u16, 1),
         );
     }
@@ -533,10 +556,10 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
         let total = label.len() as u16 + cells + pct.len() as u16;
         let vx = row1.x + row1.width - total;
         let line = Line::from(vec![
-            label.fg(DIM),
-            "▮".repeat(filled as usize).fg(ACCENT2),
-            "▯".repeat((cells - filled) as usize).fg(FAINT),
-            pct.fg(DIM),
+            label.fg(p().dim),
+            "▮".repeat(filled as usize).fg(p().accent2),
+            "▯".repeat((cells - filled) as usize).fg(p().faint),
+            pct.fg(p().dim),
         ]);
         f.render_widget(Paragraph::new(line), Rect::new(vx, row1.y, total, 1));
         hits.volume = Rect::new(vx + label.len() as u16, row1.y, cells, 1);
@@ -552,11 +575,11 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let knob = ((bar_w.saturating_sub(1)) as f64 * frac).round() as u16;
     let seeking = app.drag_seek.is_some();
     let line = Line::from(vec![
-        left.clone().fg(if seeking { ACCENT } else { DIM }),
-        "━".repeat(knob as usize).fg(ACCENT),
-        Span::styled("●", Style::new().fg(if seeking { ACCENT2 } else { TEXT }).add_modifier(Modifier::BOLD)),
-        "─".repeat(bar_w.saturating_sub(knob + 1) as usize).fg(FAINT),
-        right.fg(DIM),
+        left.clone().fg(if seeking { p().accent } else { p().dim }),
+        "━".repeat(knob as usize).fg(p().accent),
+        Span::styled("●", Style::new().fg(if seeking { p().accent2 } else { p().text }).add_modifier(Modifier::BOLD)),
+        "─".repeat(bar_w.saturating_sub(knob + 1) as usize).fg(p().faint),
+        right.fg(p().dim),
     ]);
     f.render_widget(Paragraph::new(line), row3);
     hits.progress = Rect::new(row3.x + left.len() as u16, row3.y, bar_w, 1);
@@ -564,15 +587,15 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
 
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     if let Some((msg, _)) = &app.toast {
-        f.render_widget(Paragraph::new(format!(" {msg}")).fg(WARN), area);
+        f.render_widget(Paragraph::new(format!(" {msg}")).fg(p().warn), area);
         return;
     }
     if app.typing() {
         let keys = [("type", "to search"), ("↑/↓", "move"), ("enter", "go"), ("esc", "done"), ("ctrl+u", "clear")];
         let mut spans = vec![Span::from(" ")];
         for (k, d) in keys {
-            spans.push(k.fg(ACCENT).bold());
-            spans.push(format!(" {d}  ").fg(DIM));
+            spans.push(k.fg(p().accent).bold());
+            spans.push(format!(" {d}  ").fg(p().dim));
         }
         f.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
@@ -580,8 +603,8 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let keys = [("/", "search"), ("f", "filter"), ("enter", "play/open"), ("bksp", "back"), ("space", "pause"), ("n/p", "next/prev"), ("←/→", "seek"), ("+/-", "vol"), ("u", "queue"), ("?", "help"), ("q", "quit")];
     let mut spans = vec![Span::from(" ")];
     for (k, d) in keys {
-        spans.push(k.fg(ACCENT).bold());
-        spans.push(format!(" {d}  ").fg(DIM));
+        spans.push(k.fg(p().accent).bold());
+        spans.push(format!(" {d}  ").fg(p().dim));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -597,6 +620,7 @@ fn draw_help(f: &mut Frame) {
         ("/", "search library + Spotify"),
         ("f", "filter this list (fuzzy)"),
         ("u", "show/hide Up Next"),
+        ("t  T", "next theme · album-art accent on/off"),
         ("", ""),
         ("Playback", ""),
         ("space", "play / pause"),
@@ -619,9 +643,9 @@ fn draw_help(f: &mut Frame) {
             if k.is_empty() {
                 Line::from("")
             } else if d.is_empty() {
-                Line::from(k.to_string()).fg(ACCENT2).bold()
+                Line::from(k.to_string()).fg(p().accent2).bold()
             } else {
-                Line::from(vec![format!("  {k:<16}").fg(ACCENT).bold(), d.to_string().fg(TEXT)])
+                Line::from(vec![format!("  {k:<16}").fg(p().accent).bold(), d.to_string().fg(p().text)])
             }
         })
         .collect();
@@ -632,7 +656,7 @@ fn draw_help(f: &mut Frame) {
     let [r] = Layout::vertical([Constraint::Length(h)]).flex(Flex::Center).areas(r);
     f.render_widget(Clear, r);
     f.render_widget(
-        Paragraph::new(lines).block(panel("Help · any key to close").border_style(Style::new().fg(ACCENT))),
+        Paragraph::new(lines).block(panel("Help · any key to close").border_style(Style::new().fg(p().accent))),
         r,
     );
 }

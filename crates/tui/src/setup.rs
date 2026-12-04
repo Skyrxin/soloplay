@@ -3,7 +3,8 @@
 //! finishes; copying the key / client ID in the browser is picked up from
 //! the clipboard automatically.
 
-use crate::ui::{ACCENT, ACCENT2, DIM, ERR, FAINT, TEXT, WARN, spinner};
+use crate::theme::p;
+use crate::ui::spinner;
 use anyhow::Result;
 use crossterm::event::{Event as TermEvent, EventStream, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use futures_util::StreamExt;
@@ -467,8 +468,8 @@ fn draw(f: &mut Frame, s: &mut Setup) {
 
     let titles = ["Install Soloist", "Soloist key", "Your Spotify app", "Log in"];
     let mut lines: Vec<Line> = vec![
-        Line::from(vec![" ♪ ".fg(ACCENT).bold(), "Welcome to soloplay".fg(TEXT).bold()]),
-        Line::from("   Four quick steps. Most of them happen on their own.").fg(DIM),
+        Line::from(vec![" ♪ ".fg(p().accent).bold(), "Welcome to soloplay".fg(p().text).bold()]),
+        Line::from("   Four quick steps. Most of them happen on their own.").fg(p().dim),
         Line::from(""),
     ];
     // Rows whose buttons need hit rects: (line index, kind, x offset, width)
@@ -477,17 +478,17 @@ fn draw(f: &mut Frame, s: &mut Setup) {
     for (i, title) in titles.iter().enumerate() {
         let active = s.step as usize == i;
         let (icon, detail, color) = match &s.st[i] {
-            St::Done(d) => ("✓".fg(ACCENT2), d.clone(), DIM),
-            St::Doing(d) => (Span::from(spinner()).fg(ACCENT), d.clone(), TEXT),
-            St::Failed(_) => ("✕".fg(ERR), "failed".into(), ERR),
-            St::Todo => ("○".fg(FAINT), String::new(), FAINT),
+            St::Done(d) => ("✓".fg(p().accent2), d.clone(), p().dim),
+            St::Doing(d) => (Span::from(spinner()).fg(p().accent), d.clone(), p().text),
+            St::Failed(_) => ("✕".fg(p().err), "failed".into(), p().err),
+            St::Todo => ("○".fg(p().faint), String::new(), p().faint),
         };
         let num = format!(" {}. ", i + 1);
         lines.push(Line::from(vec![
             Span::from(" "),
             icon,
-            num.fg(if active { ACCENT } else { FAINT }),
-            Span::from(title.to_string()).style(if active { Style::new().fg(TEXT).bold() } else { Style::new().fg(DIM) }),
+            num.fg(if active { p().accent } else { p().faint }),
+            Span::from(title.to_string()).style(if active { Style::new().fg(p().text).bold() } else { Style::new().fg(p().dim) }),
             "  ".into(),
             detail.fg(color),
         ]));
@@ -497,22 +498,22 @@ fn draw(f: &mut Frame, s: &mut Setup) {
         }
     }
     lines.push(Line::from(vec![
-        " ○".fg(FAINT),
-        " 5. ".fg(FAINT),
-        "Pair".fg(DIM),
-        "  next screen: tap your device once in a Spotify app".fg(FAINT),
+        " ○".fg(p().faint),
+        " 5. ".fg(p().faint),
+        "Pair".fg(p().dim),
+        "  next screen: tap your device once in a Spotify app".fg(p().faint),
     ]));
     if s.step == Step::Done {
         lines.push(Line::from(""));
-        lines.push(Line::from("   All set! Starting the player…").fg(ACCENT2).bold());
+        lines.push(Line::from("   All set! Starting the player…").fg(p().accent2).bold());
     }
 
     let h = (lines.len() as u16 + 2).min(area.height);
     let [card] = Layout::vertical([Constraint::Length(h)]).flex(Flex::Center).areas(col);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(ACCENT))
-        .title(Line::from(" soloplay setup ").fg(DIM));
+        .border_style(Style::new().fg(p().accent))
+        .title(Line::from(" soloplay setup ").fg(p().dim));
     let inner = block.inner(card);
     for (li, kind, x, bw) in buttons {
         let r = Rect::new(inner.x + x, inner.y + li as u16, bw, 1).intersection(inner);
@@ -528,7 +529,7 @@ fn draw(f: &mut Frame, s: &mut Setup) {
     let foot = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
     if let Some((m, t)) = &s.toast {
         if t.elapsed() < Duration::from_secs(5) {
-            f.render_widget(Paragraph::new(format!(" {m}")).fg(WARN), foot);
+            f.render_widget(Paragraph::new(format!(" {m}")).fg(p().warn), foot);
         } else {
             s.toast = None;
         }
@@ -536,8 +537,8 @@ fn draw(f: &mut Frame, s: &mut Setup) {
         let hints = [("ctrl+o", "open page again"), ("ctrl+y", "copy redirect URI"), ("ctrl+r", "retry"), ("esc", "quit")];
         let mut spans = vec![Span::from(" ")];
         for (k, d) in hints {
-            spans.push(k.fg(ACCENT).bold());
-            spans.push(format!(" {d}   ").fg(DIM));
+            spans.push(k.fg(p().accent).bold());
+            spans.push(format!(" {d}   ").fg(p().dim));
         }
         f.render_widget(Paragraph::new(Line::from(spans)), foot);
     }
@@ -545,7 +546,7 @@ fn draw(f: &mut Frame, s: &mut Setup) {
 }
 
 fn button(label: &str) -> Span<'static> {
-    Span::styled(format!(" {label} "), Style::new().fg(ratatui::style::Color::Black).bg(ACCENT).bold())
+    Span::styled(format!(" {label} "), Style::new().fg(p().on_accent).bg(p().accent).bold())
 }
 
 /// Instructions under the active step.
@@ -561,10 +562,10 @@ fn body(s: &Setup, i: usize, lines: &mut Vec<Line>, buttons: &mut Vec<(usize, &'
     };
     if let St::Failed(e) = &s.st[i] {
         for l in wrap(e, 70) {
-            lines.push(Line::from(format!("{ind}{l}")).fg(ERR));
+            lines.push(Line::from(format!("{ind}{l}")).fg(p().err));
         }
         if i == 3 && e.contains("in use") {
-            lines.push(Line::from(format!("{ind}Close other soloplay/spotify_player login windows first.")).fg(DIM));
+            lines.push(Line::from(format!("{ind}Close other soloplay/spotify_player login windows first.")).fg(p().dim));
         }
         push_btn(lines, buttons, "Try again (enter)", "retry", vec![Span::from(ind)]);
         return;
@@ -578,46 +579,46 @@ fn body(s: &Setup, i: usize, lines: &mut Vec<Line>, buttons: &mut Vec<(usize, &'
             let filled = (pct * w as f64) as usize;
             lines.push(Line::from(vec![
                 Span::from(ind),
-                "━".repeat(filled).fg(ACCENT),
-                "─".repeat(w - filled).fg(FAINT),
-                format!("  {:.1} / {:.1} MB", mb(d), mb(t.unwrap_or(d))).fg(DIM),
+                "━".repeat(filled).fg(p().accent),
+                "─".repeat(w - filled).fg(p().faint),
+                format!("  {:.1} / {:.1} MB", mb(d), mb(t.unwrap_or(d))).fg(p().dim),
             ]));
-            lines.push(Line::from(format!("{ind}Straight from Spotify's servers (soloist-builds.spotifycdn.com).")).fg(FAINT));
+            lines.push(Line::from(format!("{ind}Straight from Spotify's servers (soloist-builds.spotifycdn.com).")).fg(p().faint));
         }
         1 => {
-            lines.push(Line::from(format!("{ind}Your browser opened the Spotify dashboard. There:")).fg(DIM));
-            lines.push(Line::from(vec![Span::from(ind), "1. ".fg(ACCENT), "Click ".fg(TEXT), "Generate".fg(TEXT).bold(), " (accept the terms if asked)".fg(DIM)]));
-            lines.push(Line::from(vec![Span::from(ind), "2. ".fg(ACCENT), "Click ".fg(TEXT), "Copy".fg(TEXT).bold(), ": soloplay picks it up by itself".fg(DIM)]));
+            lines.push(Line::from(format!("{ind}Your browser opened the Spotify dashboard. There:")).fg(p().dim));
+            lines.push(Line::from(vec![Span::from(ind), "1. ".fg(p().accent), "Click ".fg(p().text), "Generate".fg(p().text).bold(), " (accept the terms if asked)".fg(p().dim)]));
+            lines.push(Line::from(vec![Span::from(ind), "2. ".fg(p().accent), "Click ".fg(p().text), "Copy".fg(p().text).bold(), ": soloplay picks it up by itself".fg(p().dim)]));
             input_line(s, lines, "or paste the key here");
             push_btn(lines, buttons, "Open dashboard again", "open", vec![Span::from(ind)]);
         }
         2 => {
-            lines.push(Line::from(format!("{ind}Spotify needs a small app of your own (one time, ~30 s):")).fg(DIM));
-            lines.push(Line::from(vec![Span::from(ind), "1. ".fg(ACCENT), "App name ".fg(TEXT), "soloplay".fg(TEXT).bold(), ", any description".fg(DIM)]));
+            lines.push(Line::from(format!("{ind}Spotify needs a small app of your own (one time, ~30 s):")).fg(p().dim));
+            lines.push(Line::from(vec![Span::from(ind), "1. ".fg(p().accent), "App name ".fg(p().text), "soloplay".fg(p().text).bold(), ", any description".fg(p().dim)]));
             push_btn(lines, buttons, "Copy", "copy", vec![
                 Span::from(ind),
-                "2. ".fg(ACCENT),
-                "Redirect URI ".fg(TEXT),
-                s.cfg.redirect_uri.clone().fg(ACCENT2).bold(),
+                "2. ".fg(p().accent),
+                "Redirect URI ".fg(p().text),
+                s.cfg.redirect_uri.clone().fg(p().accent2).bold(),
                 "  ".into(),
             ]);
-            lines.push(Line::from(vec![Span::from(ind), "3. ".fg(ACCENT), "Tick ".fg(TEXT), "Web API".fg(TEXT).bold(), ", accept the terms, ".fg(DIM), "Save".fg(TEXT).bold()]));
-            lines.push(Line::from(vec![Span::from(ind), "4. ".fg(ACCENT), "Copy the ".fg(TEXT), "Client ID".fg(TEXT).bold(), ": soloplay picks it up by itself".fg(DIM)]));
+            lines.push(Line::from(vec![Span::from(ind), "3. ".fg(p().accent), "Tick ".fg(p().text), "Web API".fg(p().text).bold(), ", accept the terms, ".fg(p().dim), "Save".fg(p().text).bold()]));
+            lines.push(Line::from(vec![Span::from(ind), "4. ".fg(p().accent), "Copy the ".fg(p().text), "Client ID".fg(p().text).bold(), ": soloplay picks it up by itself".fg(p().dim)]));
             input_line(s, lines, "or paste the Client ID here");
             push_btn(lines, buttons, "Open dashboard again", "open", vec![Span::from(ind)]);
         }
         3 => {
-            lines.push(Line::from(format!("{ind}A Spotify tab opened. Click Agree; this screen continues by itself.")).fg(DIM));
+            lines.push(Line::from(format!("{ind}A Spotify tab opened. Click Agree; this screen continues by itself.")).fg(p().dim));
             if s.step_started.elapsed() > Duration::from_secs(6) {
                 lines.push(Line::from(""));
-                lines.push(Line::from(format!("{ind}Browser says \"redirect_uri: Not matching configuration\"?")).fg(WARN));
+                lines.push(Line::from(format!("{ind}Browser says \"redirect_uri: Not matching configuration\"?")).fg(p().warn));
                 lines.push(Line::from(vec![
                     Span::from(ind),
-                    "Add exactly ".fg(DIM),
-                    s.cfg.redirect_uri.clone().fg(ACCENT2).bold(),
-                    " in your app's Settings".fg(DIM),
+                    "Add exactly ".fg(p().dim),
+                    s.cfg.redirect_uri.clone().fg(p().accent2).bold(),
+                    " in your app's Settings".fg(p().dim),
                 ]));
-                lines.push(Line::from(format!("{ind}→ Redirect URIs, click Save, then try again.")).fg(DIM));
+                lines.push(Line::from(format!("{ind}→ Redirect URIs, click Save, then try again.")).fg(p().dim));
                 push_btn(lines, buttons, "Try again", "retry", vec![Span::from(ind)]);
             }
         }
@@ -628,7 +629,7 @@ fn body(s: &Setup, i: usize, lines: &mut Vec<Line>, buttons: &mut Vec<(usize, &'
 fn input_line(s: &Setup, lines: &mut Vec<Line>, placeholder: &str) {
     let ind = "       ";
     let shown = if s.input.is_empty() {
-        format!("{placeholder} (ctrl+shift+v)").fg(FAINT)
+        format!("{placeholder} (ctrl+shift+v)").fg(p().faint)
     } else {
         // Never echo a secret in full.
         let masked: String = if s.step == Step::Key && s.input.len() > 6 {
@@ -636,10 +637,10 @@ fn input_line(s: &Setup, lines: &mut Vec<Line>, placeholder: &str) {
         } else {
             s.input.clone()
         };
-        masked.fg(TEXT)
+        masked.fg(p().text)
     };
-    let clip = if s.clip_ok { "  ⧉ watching clipboard".fg(FAINT) } else { "".into() };
-    lines.push(Line::from(vec![Span::from(ind), "› ".fg(ACCENT), shown, "▏".fg(ACCENT), clip]));
+    let clip = if s.clip_ok { "  ⧉ watching clipboard".fg(p().faint) } else { "".into() };
+    lines.push(Line::from(vec![Span::from(ind), "› ".fg(p().accent), shown, "▏".fg(p().accent), clip]));
 }
 
 fn wrap(s: &str, w: usize) -> Vec<String> {

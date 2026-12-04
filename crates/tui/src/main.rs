@@ -1,6 +1,8 @@
 mod app;
+mod art;
 mod desktop;
 mod setup;
+mod theme;
 mod ui;
 
 use anyhow::Result;
@@ -55,7 +57,14 @@ async fn main() -> Result<()> {
     init_logging();
     let mut cfg = Config::load()?;
 
+    theme::set(theme::THEMES[theme::by_name(&cfg.theme)].pal);
     let mut term = ratatui::init();
+    // Ask the terminal which graphics protocol it supports (before reading input).
+    let picker = if cfg.album_art {
+        Some(ratatui_image::picker::Picker::from_query_stdio().unwrap_or_else(|_| ratatui_image::picker::Picker::halfblocks()))
+    } else {
+        None
+    };
     execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -63,7 +72,7 @@ async fn main() -> Result<()> {
         prev_hook(info);
     }));
 
-    let result = app_main(&mut term, &mut cfg, mode).await;
+    let result = app_main(&mut term, &mut cfg, mode, picker).await;
 
     let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
@@ -74,7 +83,12 @@ async fn main() -> Result<()> {
 }
 
 /// Returns the session (to shut down after the terminal is restored).
-async fn app_main(term: &mut ratatui::DefaultTerminal, cfg: &mut Config, mode: Mode) -> Result<Option<Session>> {
+async fn app_main(
+    term: &mut ratatui::DefaultTerminal,
+    cfg: &mut Config,
+    mode: Mode,
+    picker: Option<ratatui_image::picker::Picker>,
+) -> Result<Option<Session>> {
     let needs = setup::Needs::check(cfg, matches!(mode, Mode::Setup));
     let needs = if matches!(mode, Mode::Update) { needs.force_install() } else { needs };
     if needs.any() && !setup::run(term, cfg, needs).await? {
@@ -90,7 +104,8 @@ async fn app_main(term: &mut ratatui::DefaultTerminal, cfg: &mut Config, mode: M
     if let Some(id) = cfg.client_id.clone() {
         tokio::spawn(sync_library(id, lib.clone(), lib_tx.clone(), api_tx));
     }
-    run(term, &session, events, lib_rx, lib_tx, api_rx, App::new(dcfg.device_name, lib, api_expected)).await?;
+    let app = App::new(dcfg.device_name, lib, api_expected, cfg.clone(), picker.map(art::Art::new));
+    run(term, &session, events, lib_rx, lib_tx, api_rx, app).await?;
     Ok(Some(session))
 }
 
@@ -213,6 +228,7 @@ async fn run(
     let mut last_np = desktop::NowPlaying::default();
     let notify_id = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let mut first_track = true;
+    let mut pending_notify: Option<desktop::NowPlaying> = None;
     let mut input = EventStream::new();
     // Only drives redraws while something moves (progress, spinners).
     let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -226,8 +242,21 @@ async fn run(
                 while let Ok(e) = events.try_recv() { app.on_event(e); }
             }
             Some(m) = lib_rx.recv() => {
-                app.on_lib(m);
-                while let Ok(m) = lib_rx.try_recv() { app.on_lib(m); }
+                let mut msgs = vec![m];
+                while let Ok(m) = lib_rx.try_recv() { msgs.push(m); }
+                for m in msgs {
+                    if let LibMsg::Art(url, loaded) = m {
+                        let (img, path) = loaded.map(|(i, p)| (Some(i), Some(p))).unwrap_or((None, None));
+                        app.on_art(url.clone(), img);
+                        if let Some(np) = pending_notify.take_if(|np| app.art_url() == url || np.uri != app.now_playing().uri) {
+                            if np.uri == app.now_playing().uri {
+                                desktop::notify_track(&np, path.as_deref(), &notify_id);
+                            }
+                        }
+                    } else {
+                        app.on_lib(m);
+                    }
+                }
                 if std::mem::take(&mut app.lib_dirty) {
                     let snapshot = app.lib.clone();
                     tokio::task::spawn_blocking(move || library::store_cached("library.json", &snapshot));
@@ -257,8 +286,9 @@ async fn run(
             // Position-only changes are sent at most every ~second.
             if !np.same_except_position(&last_np) || np.position_ms.abs_diff(last_np.position_ms) >= 1000 {
                 mpris.update(np.clone());
-                if changed_track && !first_track && app.notify {
-                    desktop::notify_track(&np, None, &notify_id);
+                if changed_track && !first_track && app.cfg.notifications {
+                    // Shown once the cover is ready, so it can carry the art.
+                    pending_notify = Some(np.clone());
                 }
                 if changed_track {
                     first_track = false;
@@ -266,9 +296,38 @@ async fn run(
                 last_np = np;
             }
         }
+        // Fetch art for a new track.
+        let url = app.art_url();
+        match app.art.as_mut() {
+            Some(a) if a.wanted != url => {
+                a.wanted = url.clone();
+                a.clear();
+                if url.is_empty() {
+                    if let Some(np) = pending_notify.take() {
+                        desktop::notify_track(&np, None, &notify_id);
+                    }
+                } else {
+                    let tx = lib_tx.clone();
+                    tokio::spawn(async move {
+                        let r = art::load(url.clone()).await;
+                        let _ = tx.send(LibMsg::Art(url, r));
+                    });
+                }
+            }
+            Some(_) => {}
+            None => {
+                if let Some(np) = pending_notify.take() {
+                    desktop::notify_track(&np, None, &notify_id);
+                }
+            }
+        }
+        if std::mem::take(&mut app.cfg_dirty) {
+            let _ = app.cfg.save();
+        }
         term.draw(|f| ui::draw(f, &mut app))?;
     }
 }
+
 
 fn init_logging() {
     let Ok(dir) = soloplay_core::config::cache_dir() else { return };
