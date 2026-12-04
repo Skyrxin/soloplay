@@ -1,0 +1,284 @@
+# soloplay — plan
+
+A fast, good-looking terminal Spotify player for Linux. Audio is played by
+**Spotify Soloist** (Spotify's official headless client), so it works on the
+newer accounts where ncspot / spotify_player / librespot fail with
+`audio key error 0 1`. Full keyboard **and** mouse control.
+
+Status: planning. Nothing is built yet.
+
+---
+
+## 1. Goals
+
+- **Snappy:** first frame in < 50 ms, using cached data. Every keypress is
+  handled within one frame. Idle CPU close to 0%.
+- **Light:** soloplay should use under 25 MB of RAM. Soloist itself measured 11.6 MB.
+- **Easy first run:** a single guided setup screen, roughly 2 minutes, no
+  config files to edit. After that it just starts.
+- **Equal mouse and keyboard support:** everything clickable is also bound to
+  a key, and the reverse.
+- **Public release:** anyone with Spotify Premium can install and use it.
+
+Non-goals for v1: free (non-Premium) accounts, Windows or macOS, podcasts UI,
+a GUI. The core library is kept separate so a GUI can be added later.
+
+---
+
+## 2. What Spotify allows (researched 2026-12-04)
+
+These limits shape the whole design.
+
+| Fact | Consequence |
+|---|---|
+| A Soloist API key is made only in the dashboard (`/dashboard/soloist`) and is **per user**. It must not be shared or embedded. | Each user generates their own key. We can't ship one. |
+| Soloist binaries **must not be redistributed**. Builds **expire after 90 days** (exit code 10). | We don't bundle Soloist. We fetch it from Spotify's official URL on the user's machine with their consent, and auto-update it. |
+| Soloist logs in **only through Spotify Connect** (pick the device in a Spotify app once). It never opens a browser. | The setup screen has a "pair" step that detects the login live over the WebSocket. |
+| Soloist's WebSocket API covers **playback only**: state push, queue, volume, seek, play URI. It has **no** library, search or playlists, and no token. | Library, search and playlists come from the **Web API**, which needs a separate OAuth login. |
+| Web API apps made by individuals stay in **development mode**: 5 users, owner must have Premium, one dev client ID per developer. Since May 2025, extended quota is only for organizations with over 250k MAU. | One shared client ID for the public is impossible. **Each user creates their own dashboard app.** The setup screen makes this one guided step. |
+| Redirect URIs must match **exactly**. Loopback `http://127.0.0.1` may use a dynamic port if registered without one. `localhost` is not allowed. | We own both ends, so a mismatch can't happen: the setup screen gives the exact string with a copy button and we always send that same string. This fixes the problem you hit with spotify_player. |
+| PKCE without a client secret is supported. | No secret is ever requested or stored. |
+| New dev-mode apps (Feb 2026 rules): search returns at most **10 results per page**. **Playlist items only for playlists you own or collaborate on.** Browse, recommendations and top-tracks are gone. | Search pages fetch in parallel. Followed playlists made by others show their name and cover and can be **played** by URI through Soloist, but their track list can't be loaded. Shown as a short note, not an error. |
+
+We don't borrow another project's client ID (ncspot's, as spotify_player
+does). It breaks Spotify's terms, and that app's redirect settings can change
+without notice, which is the error you hit.
+
+---
+
+## 3. Install and first-run setup
+
+### 3.1 Install: soloplay and Soloist in one step
+
+One command installs both:
+```
+curl -fsSL https://<our-site>/install.sh | sh     # or: AUR / .deb / cargo install
+```
+The installer:
+1. Downloads the `soloplay` binary from our GitHub releases.
+2. Downloads **Soloist directly from Spotify's official URL**
+   (`soloist-builds.spotifycdn.com/soloist_release_<arch>.tar.gz`) on the
+   user's machine. We never host or repackage it; Spotify's terms forbid
+   redistribution, and fetching it straight from Spotify follows them.
+3. Installs both to `~/.local/bin` (no `sudo`), then runs `soloplay setup`.
+
+Packages (AUR, .deb) do the same: our package fetches Soloist from Spotify
+during install, as AUR's `spotify-soloist-bin` already does. `soloplay` also
+re-downloads Soloist on its own when it is missing or within 14 days of its
+90-day expiry, so the user never has to think about it.
+
+### 3.2 Setup screen: paste once, approve once, tap once
+
+```
+soloplay setup
+ ┌ Setup ─────────────────────────────────────────────────────┐
+ │ ✓ Soloist 2.0.0.5 installed (expires in 89 days)            │
+ │                                                             │
+ │ 1. Soloist key   [Open dashboard ↗]                         │
+ │    Click "Generate", then "Copy". soloplay picks it up      │
+ │    automatically.                     ⠋ waiting for copy…   │
+ │ 2. Spotify app   [Open create-app ↗]                        │
+ │    Redirect URI: http://127.0.0.1/callback   [Copy]         │
+ │    Copy the Client ID.                ⠋ waiting for copy…   │
+ │ 3. Approve       browser opens automatically → click Agree  │
+ │ 4. Pair          open Spotify on your phone, pick "soloplay"│
+ └─────────────────────────────────────────────────────────────┘
+```
+
+**Pasting is optional: soloplay watches the clipboard.**
+- While step 1 or 2 is open, and only then, soloplay checks the clipboard
+  every 250 ms using `arboard` (works on Wayland and X11).
+- When something shaped like a Soloist key or a 32-character Client ID
+  appears, it fills the field, checks it, and moves on. The user only clicks
+  **Copy** in the dashboard.
+- It stops watching as soon as the field is filled, and never stores or
+  sends anything it isn't looking for. Paste with `Ctrl+V` still works.
+- There is **no way to connect the key straight from the dashboard**: Spotify
+  offers no API or link for that. Watching the clipboard is the closest
+  legitimate option.
+
+**The browser approval happens straight after the Client ID:**
+- As soon as the Client ID is checked, soloplay starts a tiny local server on
+  `127.0.0.1` and opens the Spotify approval page in the browser. The login
+  uses PKCE, so there's no client secret.
+- The user clicks **Agree**. Spotify redirects back to soloplay, which takes
+  the login code.
+- The browser tab shows **"Done ✓ — you can close this tab"**. The terminal
+  moves on to the next step by itself, with no click or keypress needed.
+- The redirect address can't mismatch, because the setup screen shows the
+  exact address with a Copy button and soloplay always sends that same one.
+  The port is chosen at runtime, which Spotify allows for `127.0.0.1`.
+
+**Pairing (the one thing that needs another device):**
+- Soloist only logs in through Spotify Connect.
+- soloplay starts Soloist and shows "open Spotify on your phone or desktop and
+  pick **soloplay**".
+- The moment Soloist reports it is logged in, the screen finishes.
+- This happens once per machine. Soloist remembers the session afterwards.
+- *Spike:* check whether any official flow (for example `--pair` together
+  with a Web API "transfer playback" call) can skip the phone tap. If one
+  exists, use it.
+
+**What gets stored, and where:**
+- The refresh token goes in the system keyring (Secret Service), with a
+  `0600` file fallback.
+- The Soloist key is saved with `soloist setup-api-key`, which reads it from
+  stdin so it never appears on the command line.
+- The client ID goes in the config file (it isn't secret).
+
+**After setup:** later launches go straight to the player.
+`soloplay setup` reruns any step. `soloplay doctor` checks everything.
+
+### 3.3 soloplay owns Soloist
+
+- **On launch:** soloplay starts Soloist as a child process with
+  `--ws 127.0.0.1:0` and its own data folder, reads `ws.port`, and connects.
+- **On quit:** soloplay stops Soloist cleanly (SIGTERM, then SIGKILL after 3 s).
+- **Crash handling:** if Soloist crashes, soloplay restarts it with backoff
+  and shows a small toast. Exit code 10 (expired) triggers an automatic update.
+- **Existing instances:** if Soloist is already running (for example the old
+  systemd service), soloplay offers to take it over, or attaches to it read-only.
+- **Device name:** `soloplay-<hostname>`, which can be changed in settings.
+
+## 4. Architecture
+
+Rust workspace, async on tokio, one binary.
+
+```
+soloplay/
+├─ crates/
+│  ├─ core/        # no UI: shared by TUI now, GUI later
+│  │  ├─ soloist/  # spawn/supervise daemon, read ws.port, WS client, typed events
+│  │  ├─ webapi/   # PKCE auth, token refresh, typed endpoints, rate-limit/backoff
+│  │  ├─ cache/    # on-disk library cache (redb), ETag/snapshot_id revalidation
+│  │  ├─ search/   # nucleo fuzzy index over cached tracks/playlists/albums
+│  │  ├─ lyrics/   # LRCLIB client, synced-line parser
+│  │  └─ state.rs  # single AppState + Action enum (Elm-style update)
+│  └─ tui/         # ratatui + crossterm frontend, mouse hit-testing, themes
+├─ assets/themes/  # TOML theme presets
+└─ PLAN.md
+```
+
+**Data flow (event-driven, no polling loops):**
+```
+Soloist WS ──events──┐
+Web API responses ───┼──► Action channel ──► update(AppState) ──► dirty? ──► render
+crossterm key/mouse ─┤
+timers (progress) ───┘
+```
+
+**What keeps it fast:**
+- **Playback state is pushed by Soloist** (`track_changed`, `position_sync`,
+  `queue_changed`), so there's no Web API polling. That's the main reason
+  spotify_player feels laggy and gets 429 errors. Progress is calculated
+  locally from `{position_ms, timestamp_ms, speed}`.
+- **Redraw only when something changed.** At most 30 fps while the progress
+  bar moves, and 0 fps when paused and idle.
+- **Cached library loads instantly from disk.** It's then rechecked in the
+  background: playlists by `snapshot_id`, liked songs by count and newest
+  timestamp. Only what changed is downloaded.
+- **Fuzzy search runs locally** with `nucleo` (the Helix editor's matcher),
+  which handles 10k+ items in microseconds. Typing never waits on the network.
+- **Images are decoded off the UI thread** and cached as scaled images. Uses
+  the kitty or sixel image protocols, with half-block characters as a fallback.
+- **Release build settings:** `lto = "fat"`, `codegen-units = 1`,
+  `panic = "abort"`, rustls instead of OpenSSL.
+
+**Crates:**
+- **UI:** `ratatui`, `crossterm`
+- **Async and networking:** `tokio`, `tokio-tungstenite`, `reqwest` (rustls)
+- **Data:** `serde`, `redb`
+- **Search:** `nucleo`
+- **Images:** `ratatui-image`, `image`, plus a small k-means for picking the
+  accent color
+- **Desktop integration:** `mpris-server` (zbus), `notify-rust`
+- **Credentials:** `keyring`, `oauth2` or a hand-written PKCE flow
+- **Other:** `directories`, `tracing`
+
+---
+
+## 5. UI
+
+```
+┌ soloplay ───────────────────────────────────────── ⌕ search (/) ─┐
+│ ♥ Liked      916 │ Liked Tracks                          ⌕ fzf   │
+│ ≡ Playlists  102 │ ▶ WAKIN UP FLEX          GTAVI          2:58 │
+│ ◉ Albums         │   …                                         │
+│ ✦ Artists        │                                             │
+│ ♪ Queue          ├─────────────────────────────── Lyrics (L) ──┤
+│ ✎ Lyrics         │   ♪ synced line highlighted                 │
+├──────────────────┴─────────────────────────────────────────────┤
+│ ▓▓▓▓  WAKIN UP FLEX — GTAVI          ⇄  ⏮  ⏸  ⏭  ↻    🔊 ▮▮▮▯ │
+│ ▓▓▓▓  ━━━━━━━━━━━━━━━●────────────────  1:12 / 2:58  · Rain-PC│
+└────────────────────────────────────────────────────────────────┘
+```
+
+**Mouse:**
+- Click to select, double-click to play.
+- Scroll lists.
+- Click or drag the progress bar to seek.
+- Click buttons, scroll on the volume control.
+- Drag the pane splitters.
+- Right-click for a context menu: queue, like, go to album or artist, copy link.
+
+**Keyboard:**
+- Vim-style and arrow keys both work. All keys can be rebound.
+- `?` shows a cheat sheet.
+- `Ctrl-P` opens a command palette that lists every action with its shortcut.
+
+**Themes:**
+- Presets: Catppuccin, Dracula, Gruvbox, Nord, Tokyo Night, plus one original theme.
+- **Dynamic accent:** the highlight color is taken from the current album
+  cover, with a check that keeps the contrast readable.
+
+**Layouts:** responsive. Below about 80 columns it collapses to a single
+pane plus a mini player.
+
+---
+
+## 6. Milestones
+
+| # | Milestone | Done when |
+|---|---|---|
+| 0 | **Spike** (½–1 day) | A Rust program connects to Soloist's WS, prints events, plays a URI. PKCE login works against a fresh dashboard app. We find out whether dashboard prefill works. |
+| 1 | **Core playback** | Now-playing bar, play/pause/seek/volume/next by key and mouse, live from WS. Soloist supervised and auto-started. |
+| 2 | **Setup screen** | A fresh machine goes from nothing to playing music through the setup screen alone. Credentials go in the keyring. Soloist downloads and updates itself. |
+| 3 | **Library + cache** | Liked songs, playlists, albums, artists from Web API with instant warm start. Followed third-party playlists handled with the note. |
+| 4 | **Search** | Local fuzzy filter everywhere, plus Spotify search (10-per-page fetched in parallel). |
+| 5 | **Polish** | Album art + dynamic accent, themes, lyrics (LRCLIB), MPRIS media keys, notifications, command palette, context menu. |
+| 6 | **Release** | Binary releases (x86_64, aarch64), AUR/deb, README with GIF, `soloplay doctor` command that checks everything. |
+
+---
+
+## 7. Risks
+
+- **Spotify changes Soloist or the Web API rules again.** Soloist is new
+  (Aug 2026). Mitigation: keep the Soloist and Web API code in their own
+  modules, and add `soloplay doctor`.
+- **The 90-day Soloist expiry.** Auto-update has to be reliable. Warn 14 days
+  ahead, and never leave the user without audio unexpectedly.
+- **Soloist's terms on custom UIs.** The docs describe the WS API as being
+  "for your own local integrations", and soloplay runs locally for the user.
+  The binary must not be redistributed, so we download it from Spotify on the
+  user's machine. Check the full Developer Terms before the public release.
+- **Restricted playlist tracks.** Followed playlists by other people can't
+  list their tracks in dev-mode apps. This is a real limit compared with
+  ncspot, so it gets clear messaging in the UI.
+- **Clipboard watching on unusual setups** (headless, some tiling Wayland
+  compositors without a data-control protocol). Fallback: manual paste.
+
+---
+
+## 8. Decisions
+
+- **Soloist lifecycle:** owned by soloplay. It starts with the app and stops
+  when you quit. (decided 2026-12-04)
+- **Install:** one step. Soloist is fetched from Spotify's official URL during
+  install.
+- **Rust:** 1.100.1 installed through rustup.
+
+## 9. Open questions
+
+1. GPL-3.0 (like ncspot) or MIT/Apache-2.0?
+2. Lyrics source: LRCLIB (free, open, no key) is the suggestion. OK?
+3. Is a podcasts tab wanted later?
