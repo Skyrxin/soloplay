@@ -34,6 +34,7 @@ pub enum View {
     Artist(Artist),
     Show(Show),
     Search,
+    Lyrics,
 }
 
 impl View {
@@ -45,6 +46,7 @@ impl View {
             View::Artist(a) => a.name.clone(),
             View::Show(s) => s.name.clone(),
             View::Search => "Search".to_owned(),
+            View::Lyrics => "Lyrics".to_owned(),
         }
     }
 }
@@ -123,6 +125,7 @@ pub enum Effect {
     OpenArtist(Artist),
     OpenShow(Show),
     Search { query: String, seq: u64, me: String },
+    Lyrics(Track),
 }
 
 /// Results from background Web API tasks.
@@ -140,6 +143,7 @@ pub enum LibMsg {
     ApiUnavailable(String),
     PlayFailed(String),
     Search(u64, Result<SearchResults, String>),
+    Lyrics(String, Result<Option<soloplay_core::lyrics::Lyrics>, String>),
     Art(String, Option<(std::sync::Arc<image::DynamicImage>, std::path::PathBuf)>),
 }
 
@@ -198,6 +202,8 @@ pub struct App {
     pub theme_idx: usize,
     pub art: Option<crate::art::Art>,
     art_accent: Option<(ratatui::style::Color, ratatui::style::Color)>,
+    /// Lyrics by track URI.
+    pub lyrics: HashMap<String, Load<Option<soloplay_core::lyrics::Lyrics>>>,
 }
 
 impl App {
@@ -235,9 +241,32 @@ impl App {
             theme_idx,
             art,
             art_accent: None,
+            lyrics: HashMap::new(),
         };
         app.apply_theme();
         app
+    }
+
+    /// Toggle the lyrics view.
+    fn toggle_lyrics(&mut self) {
+        if self.nav().view == View::Lyrics {
+            self.back();
+        } else {
+            self.push(View::Lyrics);
+        }
+    }
+
+    /// The track whose lyrics should be fetched now (lyrics view open, not loaded yet).
+    pub fn wanted_lyrics(&mut self) -> Option<Track> {
+        if self.nav().view != View::Lyrics {
+            return None;
+        }
+        let t = self.pb.as_ref()?.item.clone()?;
+        if self.lyrics.contains_key(&t.uri) {
+            return None;
+        }
+        self.lyrics.insert(t.uri.clone(), Load::Loading);
+        Some(t)
     }
 
     pub fn apply_theme(&self) {
@@ -313,6 +342,7 @@ impl App {
         }
         self.pb.as_ref().is_some_and(|p| p.status == Status::Playing)
             || matches!(self.conn, Conn::Starting)
+            || (self.nav().view == View::Lyrics && self.lyrics.values().any(|l| matches!(l, Load::Loading)))
             || !self.refreshing.is_empty()
             || self.search.due.is_some()
             || matches!(self.search.remote, Some(Load::Loading))
@@ -355,7 +385,7 @@ impl App {
             View::Album(a) => Some(a.uri.clone()),
             View::Artist(a) => Some(a.uri.clone()),
             View::Show(s) => Some(s.uri.clone()),
-            View::Search => None,
+            View::Search | View::Lyrics => None,
         }
     }
 
@@ -425,6 +455,7 @@ impl App {
                 _ => vec![Row::Loading],
             },
             View::Search => self.search_rows(),
+            View::Lyrics => Vec::new(),
         }
     }
 
@@ -686,6 +717,9 @@ impl App {
             }
             LibMsg::PlayFailed(e) => self.toast(format!("Couldn't play: {e}")),
             LibMsg::Art(..) => {}
+            LibMsg::Lyrics(uri, r) => {
+                self.lyrics.insert(uri, r.map_or_else(Load::Failed, Load::Ready));
+            }
             LibMsg::Search(seq, r) => {
                 if seq == self.search.seq {
                     self.search.remote = Some(r.map_or_else(Load::Failed, Load::Ready));
@@ -895,7 +929,7 @@ impl App {
                         self.episodes.entry(s.id.clone()).or_insert(Load::Loading);
                         Effect::OpenShow(s.clone())
                     }
-                    View::Section(_) | View::Search => unreachable!(),
+                    View::Section(_) | View::Search | View::Lyrics => unreachable!(),
                 };
                 self.push(view);
                 vec![eff]
@@ -1029,6 +1063,7 @@ impl App {
             KeyCode::Char(c @ '1'..='5') => { self.open_section(c as usize - '1' as usize); vec![] }
             KeyCode::Char('u') => { self.show_queue = !self.show_queue; vec![] }
             KeyCode::Char('t') => { self.cycle_theme(); vec![] }
+            KeyCode::Char('y') => { self.toggle_lyrics(); vec![] }
             KeyCode::Char('T') => { self.toggle_dynamic_accent(); vec![] }
             _ => vec![],
         }

@@ -199,6 +199,11 @@ fn draw_content(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         hits.back = Rect::new(area.x + 1, area.y, 3, 1);
     }
 
+    if app.nav().view == View::Lyrics {
+        draw_lyrics(f, app, inner);
+        return;
+    }
+
     // Search box on top / filter line at the bottom.
     let is_search = app.nav().view == View::Search;
     if is_search && inner.height > 3 {
@@ -275,6 +280,61 @@ fn draw_content(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
     }
 }
 
+fn draw_lyrics(f: &mut Frame, app: &App, area: Rect) {
+    let center = |f: &mut Frame, lines: Vec<Line>| {
+        let h = (lines.len() as u16).min(area.height);
+        let r = Rect::new(area.x, area.y + area.height.saturating_sub(h) / 2, area.width, h);
+        f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), r);
+    };
+    let Some(t) = app.pb.as_ref().and_then(|p| p.item.as_ref()) else {
+        return center(f, vec![Line::from("Nothing playing".fg(p().dim))]);
+    };
+    let w = area.width.saturating_sub(4) as usize;
+    match app.lyrics.get(&t.uri) {
+        None | Some(Load::Loading) => center(f, vec![Line::from(format!("{} looking up lyrics", spinner()).fg(p().dim))]),
+        Some(Load::Failed(e)) => center(f, vec![
+            Line::from("Couldn't load lyrics".fg(p().err)),
+            Line::from(truncate(e, w).fg(p().faint)),
+        ]),
+        Some(Load::Ready(None)) => center(f, vec![
+            Line::from("No lyrics found for this song".fg(p().dim)),
+            Line::from("lyrics come from lrclib.net, a community database".fg(p().faint)),
+        ]),
+        Some(Load::Ready(Some(l))) if l.instrumental => center(f, vec![Line::from("♪  instrumental  ♪".fg(p().dim))]),
+        Some(Load::Ready(Some(l))) if !l.synced.is_empty() => {
+            let now = app.pb.as_ref().map(|p| p.position_now()).unwrap_or(0);
+            let cur = l.line_at(now);
+            // Keep the current line a third of the way down.
+            let anchor = (area.height / 3) as i64;
+            let start = cur.map_or(0, |c| c as i64) - anchor;
+            let lines: Vec<Line> = (0..area.height as i64)
+                .map(|row| {
+                    let i = start + row;
+                    if i < 0 || i as usize >= l.synced.len() {
+                        return Line::from("");
+                    }
+                    let text = &l.synced[i as usize].1;
+                    let text = if text.is_empty() { "♪" } else { text.as_str() };
+                    let d = cur.map_or(99, |c| (i - c as i64).unsigned_abs());
+                    let st = match d {
+                        0 => Style::new().fg(p().accent).bold(),
+                        1 => Style::new().fg(p().text),
+                        2..=3 => Style::new().fg(p().dim),
+                        _ => Style::new().fg(p().faint),
+                    };
+                    Line::from(Span::from(truncate(text, w)).style(st))
+                })
+                .collect();
+            f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
+        }
+        Some(Load::Ready(Some(l))) => {
+            let mut lines = vec![Line::from("not synced to the song".fg(p().faint)), Line::from("")];
+            lines.extend(l.plain.iter().map(|s| Line::from(truncate(s, w).fg(p().text))));
+            f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
+        }
+    }
+}
+
 fn subtitle(app: &App) -> String {
     match &app.nav().view {
         View::Section(s) => {
@@ -293,6 +353,14 @@ fn subtitle(app: &App) -> String {
             _ if app.search.query.is_empty() => String::new(),
             _ => format!("{} library matches", app.search.local.len()),
         },
+        View::Lyrics => {
+            let t = app.pb.as_ref().and_then(|p| p.item.as_ref());
+            let synced = t.and_then(|t| app.lyrics.get(&t.uri)).is_some_and(|l| matches!(l, Load::Ready(Some(l)) if !l.synced.is_empty()));
+            match t {
+                Some(t) => format!("{} · {}{}", t.title, t.artists.join(", "), if synced { " · synced" } else { "" }),
+                None => String::new(),
+            }
+        }
     }
 }
 
@@ -621,6 +689,7 @@ fn draw_help(f: &mut Frame) {
         ("f", "filter this list (fuzzy)"),
         ("u", "show/hide Up Next"),
         ("t  T", "next theme · album-art accent on/off"),
+        ("y", "lyrics (synced, from lrclib.net)"),
         ("", ""),
         ("Playback", ""),
         ("space", "play / pause"),

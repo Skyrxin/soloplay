@@ -204,6 +204,12 @@ fn dispatch(eff: Effect, session: &Session, api: Option<&WebApi>, tx: &Unbounded
                 let _ = tx.send(LibMsg::Search(seq, r));
             });
         }
+        Effect::Lyrics(t) => {
+            tokio::spawn(async move {
+                let r = soloplay_core::lyrics::fetch(&t.title, &t.artists, &t.album, t.duration_ms).await.map_err(err);
+                let _ = tx.send(LibMsg::Lyrics(t.uri, r));
+            });
+        }
         Effect::OpenShow(s) => {
             tokio::spawn(async move {
                 let r = library::fetch_episodes(&api, &s).await.map_err(err);
@@ -276,6 +282,9 @@ async fn run(
         }
         if app.quit {
             return Ok(());
+        }
+        if let Some(t) = app.wanted_lyrics() {
+            dispatch(Effect::Lyrics(t), session, api.as_ref(), &lib_tx);
         }
         if let Some(eff) = app.take_due_search() {
             dispatch(eff, session, api.as_ref(), &lib_tx);

@@ -5,6 +5,7 @@ pub mod config;
 pub mod daemon;
 pub mod install;
 pub mod library;
+pub mod lyrics;
 pub mod model;
 pub mod session;
 pub mod webapi;
