@@ -191,6 +191,8 @@ pub struct App {
     /// True when the library changed and should be written to the cache.
     pub lib_dirty: bool,
     pub search: SearchState,
+    /// Desktop notification on track change.
+    pub notify: bool,
 }
 
 impl App {
@@ -222,6 +224,7 @@ impl App {
             last_click: None,
             lib_dirty: false,
             search: SearchState::default(),
+            notify: true,
         }
     }
 
@@ -836,6 +839,46 @@ impl App {
                 vec![eff]
             }
             Act::None => vec![],
+        }
+    }
+
+    /// A media-key / MPRIS command: same optimistic handling as keys.
+    pub fn on_media_key(&mut self, c: Command) -> Vec<Effect> {
+        match c {
+            Command::Play(None) | Command::Pause => {
+                let playing = self.pb.as_ref().is_some_and(|p| p.status == Status::Playing);
+                if playing == matches!(c, Command::Play(None)) { vec![] } else { self.toggle_play() }
+            }
+            Command::Seek(ms) => self.seek_to(ms),
+            Command::Volume(v) => self.volume_to(v as i16),
+            Command::Shuffle(on) => {
+                if let Some(pb) = self.pb.as_mut() { pb.shuffle = on; }
+                vec![Effect::Soloist(Command::Shuffle(on))]
+            }
+            Command::Repeat(r) => {
+                if let Some(pb) = self.pb.as_mut() { pb.repeat = r; }
+                vec![Effect::Soloist(Command::Repeat(r))]
+            }
+            other => vec![Effect::Soloist(other)],
+        }
+    }
+
+    /// Snapshot for MPRIS / notifications.
+    pub fn now_playing(&self) -> crate::desktop::NowPlaying {
+        let Some(pb) = self.pb.as_ref() else { return Default::default() };
+        let t = pb.item.clone().unwrap_or_default();
+        crate::desktop::NowPlaying {
+            art_url: t.cover("large").or(t.cover("default")).unwrap_or_default().to_owned(),
+            uri: t.uri,
+            title: t.title,
+            artists: t.artists,
+            album: t.album,
+            length_ms: t.duration_ms,
+            status: pb.status,
+            volume: pb.volume,
+            shuffle: pb.shuffle,
+            repeat: pb.repeat,
+            position_ms: pb.position_now(),
         }
     }
 

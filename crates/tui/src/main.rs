@@ -1,4 +1,5 @@
 mod app;
+mod desktop;
 mod setup;
 mod ui;
 
@@ -208,6 +209,10 @@ async fn run(
     mut app: App,
 ) -> Result<()> {
     let mut api: Option<WebApi> = None;
+    let (mpris, mut mpris_rx) = desktop::Mpris::spawn();
+    let mut last_np = desktop::NowPlaying::default();
+    let notify_id = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let mut first_track = true;
     let mut input = EventStream::new();
     // Only drives redraws while something moves (progress, spinners).
     let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -229,6 +234,10 @@ async fn run(
                 }
             }
             Ok(a) = &mut api_rx, if api.is_none() => api = Some(a),
+            Some(cmd) = mpris_rx.recv() => {
+                // Media keys: apply optimistically like a key press.
+                for eff in app.on_media_key(cmd) { dispatch(eff, session, api.as_ref(), &lib_tx); }
+            }
             Some(Ok(ev)) = input.next() => {
                 for eff in app.on_input(ev) { dispatch(eff, session, api.as_ref(), &lib_tx); }
             }
@@ -241,6 +250,21 @@ async fn run(
         }
         if let Some(eff) = app.take_due_search() {
             dispatch(eff, session, api.as_ref(), &lib_tx);
+        }
+        let np = app.now_playing();
+        if np != last_np {
+            let changed_track = np.uri != last_np.uri && !np.uri.is_empty();
+            // Position-only changes are sent at most every ~second.
+            if !np.same_except_position(&last_np) || np.position_ms.abs_diff(last_np.position_ms) >= 1000 {
+                mpris.update(np.clone());
+                if changed_track && !first_track && app.notify {
+                    desktop::notify_track(&np, None, &notify_id);
+                }
+                if changed_track {
+                    first_track = false;
+                }
+                last_np = np;
+            }
         }
         term.draw(|f| ui::draw(f, &mut app))?;
     }
