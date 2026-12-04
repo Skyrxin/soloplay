@@ -20,7 +20,7 @@ Status: planning. Nothing is built yet.
   a key, and the reverse.
 - **Public release:** anyone with Spotify Premium can install and use it.
 
-Non-goals for v1: free (non-Premium) accounts, Windows or macOS, podcasts UI,
+Non-goals for v1: free (non-Premium) accounts, Windows or macOS,
 a GUI. The core library is kept separate so a GUI can be added later.
 
 ---
@@ -206,6 +206,7 @@ timers (progress) ───┘
 │ ◉ Albums         │   …                                         │
 │ ✦ Artists        │                                             │
 │ ♪ Queue          ├─────────────────────────────── Lyrics (L) ──┤
+│ 🎙 Podcasts       │
 │ ✎ Lyrics         │   ♪ synced line highlighted                 │
 ├──────────────────┴─────────────────────────────────────────────┤
 │ ▓▓▓▓  WAKIN UP FLEX — GTAVI          ⇄  ⏮  ⏸  ⏭  ↻    🔊 ▮▮▮▯ │
@@ -276,9 +277,10 @@ pane plus a mini player.
 - **Install:** one step. Soloist is fetched from Spotify's official URL during
   install.
 - **Rust:** 1.100.1 installed through rustup.
+- **Podcasts tab:** yes. Saved shows, episode lists, resume position,
+  played/unplayed marks. Planned for milestone 5.
 
 ## 9. Open questions
 
 1. GPL-3.0 (like ncspot) or MIT/Apache-2.0?
 2. Lyrics source: LRCLIB (free, open, no key) is the suggestion. OK?
-3. Is a podcasts tab wanted later?
