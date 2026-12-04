@@ -325,3 +325,43 @@ starting.
 **Stale callbacks:** a callback from an old browser tab can arrive first, so
 the callback server must ignore requests whose `state` doesn't match, instead
 of failing.
+
+## 11. Milestone 1 — done (2026-12-04)
+
+`soloplay` (crates/tui) and `soloplay-core` (crates/core) work against the
+live Soloist.
+
+**Starting and stopping Soloist** (`core::daemon`)
+- If no Soloist is running, soloplay starts its own (`--ws 127.0.0.1:0`) and
+  logs in with the saved session, so no phone tap is needed.
+- On quit it sends SIGTERM, then SIGKILL after 3 s.
+- If soloplay itself is killed, `PR_SET_PDEATHSIG` stops Soloist too.
+  Tested with `kill -9`: no orphaned Soloist.
+- If Soloist crashes, it's restarted with backoff. Tested: back within 0.4 s.
+- Exit code 10 shows a clear "expired" screen.
+- If a Soloist is already running with the WebSocket on, soloplay attaches to
+  it and leaves it running on quit.
+- The old systemd `soloist.service` was disabled because soloplay owns
+  Soloist now. Turn it back on with `systemctl --user enable --now soloist`.
+
+**Session** (`core::session`)
+- One background task holds the Soloist process and its WebSocket.
+- The UI sends commands in and receives typed events out.
+- Commands sent while disconnected are dropped.
+
+**Player UI**
+- Panels: now playing, Up Next (Soloist's queue), player bar with clickable
+  controls, progress bar and volume bar, a help popup and error toasts.
+- Optimistic updates: the screen changes before Soloist confirms.
+- Progress is calculated locally from the position snapshot, so there's no
+  polling.
+- Redraws only on events, plus 4 fps while playing.
+
+**Measured**
+- Debug build: 4.5 MB RSS, 0.1% CPU while playing.
+- Release binary: see `target/release`.
+
+**Next: milestone 2 (setup screen).** Install/update Soloist from Spotify's
+URL, key capture, PKCE login, pairing. The fixed redirect
+`http://127.0.0.1:8989/login` works, while the port-less redirect failed, so
+the setup screen uses a fixed address.
