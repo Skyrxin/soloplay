@@ -4,6 +4,10 @@ members = ["crates/core","crates/spike", "crates/tui"]
 
 [workspace.package]
 edition = "2024"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Skyrxin/soloplay"
+authors = ["Skyrxin"]
 
 [profile.release]
 lto = "fat"

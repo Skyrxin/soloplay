@@ -1,6 +1,7 @@
 mod app;
 mod art;
 mod desktop;
+mod doctor;
 mod menu;
 mod setup;
 mod theme;
@@ -26,6 +27,7 @@ USAGE:
     soloplay           start the player (runs setup first if needed)
     soloplay setup     run setup again (new key, app or login)
     soloplay update    download the latest Soloist build from Spotify
+    soloplay doctor    check the setup and say how to fix problems
     soloplay --help    show this help
     soloplay --version
 ";
@@ -52,6 +54,10 @@ async fn real_main() -> Result<()> {
         None => Mode::Play,
         Some("setup") => Mode::Setup,
         Some("update") => Mode::Update,
+        Some("doctor") => {
+            let ok = doctor::run().await?;
+            std::process::exit(if ok { 0 } else { 1 });
+        }
         Some("-V" | "--version") => {
             println!("soloplay {}", env!("CARGO_PKG_VERSION"));
             return Ok(());

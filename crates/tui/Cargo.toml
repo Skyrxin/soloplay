@@ -1,7 +1,11 @@
 [package]
 name = "soloplay"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Fast, good-looking terminal Spotify player built on Spotify Soloist"
 
 [dependencies]
 anyhow = "1.0.105"
@@ -19,6 +23,33 @@ ratatui-image = { version = "12.0.0", default-features = false, features = ["cro
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 soloplay-core = { version = "0.1.0", path = "../core" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+tokio-tungstenite = "0.30"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 unicode-width = "0.2.3"
+
+[package.metadata.deb]
+maintainer = "Skyrxin <92770522+Skyrxin@users.noreply.github.com>"
+section = "sound"
+priority = "optional"
+depends = "libc6 (>= 2.28)"
+recommends = "ca-certificates"
+extended-description = """\
+A fast terminal Spotify player with mouse and keyboard controls, album art, \
+synced lyrics, media keys and fuzzy search. Playback is done by Spotify \
+Soloist, which soloplay downloads from Spotify on first run. Needs Spotify \
+Premium."""
+assets = [
+  ["target/release/soloplay", "usr/bin/", "755"],
+  ["../../README.md", "usr/share/doc/soloplay/README.md", "644"],
+  ["../../packaging/soloplay.desktop", "usr/share/applications/", "644"],
+]
+
+[package.metadata.generate-rpm]
+summary = "Fast terminal Spotify player built on Spotify Soloist"
+requires = { glibc = ">= 2.28" }
+assets = [
+  { source = "target/release/soloplay", dest = "/usr/bin/soloplay", mode = "755" },
+  { source = "../../README.md", dest = "/usr/share/doc/soloplay/README.md", mode = "644", doc = true },
+  { source = "../../packaging/soloplay.desktop", dest = "/usr/share/applications/soloplay.desktop", mode = "644" },
+]

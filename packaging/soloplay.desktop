@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=soloplay
+GenericName=Music Player
+Comment=Terminal Spotify player
+Exec=soloplay
+Icon=multimedia-audio-player
+Terminal=true
+Categories=Audio;AudioVideo;Player;ConsoleOnly;
+Keywords=spotify;music;player;tui;

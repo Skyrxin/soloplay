@@ -2986,6 +2986,7 @@ dependencies = [
  "reqwest",
  "soloplay-core",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "unicode-width",

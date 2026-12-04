@@ -1,7 +1,11 @@
 [package]
 name = "soloplay-core"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Core of soloplay: Soloist daemon control, Spotify Web API, library"
 
 [dependencies]
 anyhow = "1.0.105"
