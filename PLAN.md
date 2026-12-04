@@ -284,3 +284,44 @@ pane plus a mini player.
 
 1. GPL-3.0 (like ncspot) or MIT/Apache-2.0?
 2. Lyrics source: LRCLIB (free, open, no key) is the suggestion. OK?
+
+---
+
+## 10. Spike results (2026-12-04)
+
+**Soloist WebSocket:** works.
+- Connects in about 1–3 ms.
+- On connect it sends `auth_state`, then `playback_state` within 1 ms and
+  `queue_changed` within 45 ms.
+- Commands are JSON like `{"type":"command","command":"get_queue","limit":3}`.
+- Entity shape:
+  - Title: `decorations.identity.name`
+  - Artists: `decorations.creators[].entity.decorations.identity.name`
+  - Album: `decorations.parent.entity`
+  - Cover art: `decorations.visual_identity.cover[] {url,size}`, with sizes
+    small, default and large.
+- Not yet tested: `play` from soloplay, because it would have interrupted the
+  user's music.
+
+**PKCE login** with the user's own dashboard app works.
+- Registered redirect `http://127.0.0.1:8989/login`: the browser callback
+  arrives and the token exchange takes 188 ms. A refresh token is issued.
+
+| Endpoint | Result |
+|---|---|
+| `/me` | 200, 172 ms |
+| `/me/tracks` (Liked Songs) | 200, 125 ms, total 944 |
+| `/me/playlists` | 200, 299 ms, total 75 (spotify_player showed 102 using ncspot's app; check the difference) |
+| `/me/shows` | 200, 157 ms, total 2 (podcasts tab works) |
+| `/me/player/devices` | 200, 84 ms, lists `Rain-PC[Speaker]`: the Web API can see Soloist, so "transfer playback" to it is possible |
+
+**Redirect without a port** (`http://127.0.0.1/callback` with the port picked
+at runtime): Spotify answered "Not matching configuration" on the first try.
+It's unclear whether that address was saved in the dashboard. Retest it. If
+it doesn't work, the setup screen uses a single fixed address,
+`http://127.0.0.1:<fixed port>/callback`, and checks the port is free before
+starting.
+
+**Stale callbacks:** a callback from an old browser tab can arrive first, so
+the callback server must ignore requests whose `state` doesn't match, instead
+of failing.

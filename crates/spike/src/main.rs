@@ -166,8 +166,15 @@ async fn auth(client_id: &str, redirect: &str) -> Result<()> {
             body.len()
         );
         let _ = conn.write_all(resp.as_bytes()).await;
+        if let Some(err) = q.get("error") {
+            bail!("Spotify returned error: {err}");
+        }
         if !ok {
-            bail!("callback error: {:?}", q.get("error").map(String::as_str).unwrap_or("state mismatch / no code"));
+            // Stale tab from an earlier login, or a browser prefetch: ignore and keep waiting.
+            let keys: Vec<_> = q.keys().map(String::as_str).collect();
+            let state_ok = q.get("state") == Some(&state);
+            println!("  (ignored callback: params={keys:?}, state_matches={state_ok})");
+            continue;
         }
         break (q["code"].clone(), t.elapsed());
     };
