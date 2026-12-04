@@ -365,3 +365,43 @@ live Soloist.
 URL, key capture, PKCE login, pairing. The fixed redirect
 `http://127.0.0.1:8989/login` works, while the port-less redirect failed, so
 the setup screen uses a fixed address.
+
+## 12. Milestone 2 — done (2026-12-04)
+
+The setup screen (`crates/tui/src/setup.rs`) runs automatically when
+something is missing, or on `soloplay setup`. `soloplay update` forces a fresh
+Soloist download.
+
+1. **Install Soloist.** Downloads the official tarball from
+   `soloist-builds.spotifycdn.com` with a progress bar, unpacks it in memory,
+   and checks that `--version` runs before atomically replacing the binary.
+   It updates automatically when fewer than 14 days are left; Soloist counts a
+   build from today as having 89 days left.
+2. **Soloist key.**
+   - Opens `/dashboard/soloist` in the browser.
+   - Watches the clipboard (arboard, through XWayland on GNOME) and accepts
+     the first new key-shaped text. Paste also works.
+   - Saves the key with `soloist setup-api-key` through stdin. The key is
+     masked on screen and never stored by soloplay.
+   - Soloist doesn't check keys until login, so a wrong key shows up at pairing.
+3. **Your app.**
+   - Opens `/dashboard/create` and shows the redirect URI with a Copy button.
+   - Watches the clipboard for the Client ID, which can be mixed with label
+     text from the dashboard.
+   - Saves it to `~/.config/soloplay/config.toml`.
+4. **Log in.**
+   - PKCE flow using a fixed redirect, `http://127.0.0.1:8989/login`.
+   - The browser tab says "You're in" and the terminal moves on by itself.
+   - Ignores replies from old tabs, handles Cancel, and has a retry button.
+   - After 6 s it shows a tip for the "Not matching configuration" error.
+   - The token is saved to `~/.config/soloplay/token.json` with mode 0600.
+     *Keyring storage is deferred.*
+5. **Pair.** Handled by the player's "Connect your Spotify account" screen,
+   which finishes as soon as Soloist reports it's logged in.
+
+**Tested in a sandboxed HOME:** a real download from Spotify, saving the key
+through Soloist, pasting the Client ID with labels, the authorize URL
+parameters, an old-tab reply, Cancel, retry, and Esc freeing port 8989.
+
+**Not tested end to end:** a real Agree click, because it needs a person in
+the browser. The same PKCE code was already proven in the spike.

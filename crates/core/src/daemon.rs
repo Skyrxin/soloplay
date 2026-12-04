@@ -23,28 +23,30 @@ pub struct DaemonConfig {
 }
 
 impl DaemonConfig {
-    pub fn detect() -> Result<Self> {
+    /// Build from the user config. Fails if Soloist isn't installed.
+    pub fn from_config(cfg: &crate::Config) -> Result<Self> {
         let bin = find_soloist().context(
-            "Soloist is not installed. Run `soloplay setup`, or install it from \
-             https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates",
+            "Soloist is not installed. Run `soloplay setup` to download it from Spotify.",
         )?;
         let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
         let host = host.trim();
+        let default_name = if host.is_empty() { "soloplay".into() } else { format!("soloplay-{host}") };
         Ok(Self {
             bin,
-            data_dir: dirs::data_dir().context("no data dir")?.join("soloist"),
-            device_name: if host.is_empty() { "soloplay".into() } else { format!("soloplay-{host}") },
+            data_dir: crate::config::soloist_data_dir()?,
+            device_name: cfg.device_name.clone().unwrap_or(default_name),
             cache_mb: 300,
-            log_file: dirs::cache_dir().context("no cache dir")?.join("soloplay").join("soloist.log"),
+            log_file: crate::config::cache_dir()?.join("soloist.log"),
         })
     }
 }
 
-fn find_soloist() -> Option<PathBuf> {
+/// The Soloist binary: on PATH, or where soloplay installs it.
+pub fn find_soloist() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
-        .chain(dirs::home_dir().map(|h| h.join(".local/bin")))
         .map(|d| d.join("soloist"))
+        .chain(crate::config::default_soloist_bin().ok())
         .find(|p| p.is_file())
 }
 

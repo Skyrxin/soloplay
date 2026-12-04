@@ -1,37 +1,85 @@
 mod app;
+mod setup;
 mod ui;
 
 use anyhow::Result;
 use crossterm::{
-    event::{DisableMouseCapture, EnableMouseCapture, EventStream},
+    event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, EventStream},
     execute,
 };
 use futures_util::StreamExt;
-use soloplay_core::{DaemonConfig, Event, Session};
+use soloplay_core::{Config, DaemonConfig, Event, Session};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+const HELP: &str = "\
+soloplay: a fast terminal Spotify player built on Spotify Soloist
+
+USAGE:
+    soloplay           start the player (runs setup first if needed)
+    soloplay setup     run setup again (new key, app or login)
+    soloplay update    download the latest Soloist build from Spotify
+    soloplay --help    show this help
+    soloplay --version
+";
+
+enum Mode {
+    Play,
+    Setup,
+    Update,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let mode = match std::env::args().nth(1).as_deref() {
+        None => Mode::Play,
+        Some("setup") => Mode::Setup,
+        Some("update") => Mode::Update,
+        Some("-V" | "--version") => {
+            println!("soloplay {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("-h" | "--help" | "help") => {
+            print!("{HELP}");
+            return Ok(());
+        }
+        Some(other) => {
+            eprint!("unknown command `{other}`\n\n{HELP}");
+            std::process::exit(2);
+        }
+    };
     init_logging();
-    // Fail before touching the terminal if Soloist isn't installed.
-    let cfg = DaemonConfig::detect()?;
-    let (session, events) = Session::start(cfg.clone());
+    let mut cfg = Config::load()?;
 
     let mut term = ratatui::init();
-    execute!(std::io::stdout(), EnableMouseCapture)?;
+    execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
         prev_hook(info);
     }));
 
-    let result = run(&mut term, &session, events, cfg.device_name).await;
+    let result = app_main(&mut term, &mut cfg, mode).await;
 
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
-    session.shutdown().await;
-    result
+    if let Ok(Some(session)) = &result {
+        session.shutdown().await;
+    }
+    result.map(|_| ())
+}
+
+/// Returns the session (to shut down after the terminal is restored).
+async fn app_main(term: &mut ratatui::DefaultTerminal, cfg: &mut Config, mode: Mode) -> Result<Option<Session>> {
+    let needs = setup::Needs::check(cfg, matches!(mode, Mode::Setup));
+    let needs = if matches!(mode, Mode::Update) { needs.force_install() } else { needs };
+    if needs.any() && !setup::run(term, cfg, needs).await? {
+        return Ok(None);
+    }
+    let dcfg = DaemonConfig::from_config(cfg)?;
+    let (session, events) = Session::start(dcfg.clone());
+    run(term, &session, events, dcfg.device_name).await?;
+    Ok(Some(session))
 }
 
 async fn run(
@@ -69,7 +117,7 @@ async fn run(
 }
 
 fn init_logging() {
-    let Some(dir) = dirs_cache() else { return };
+    let Ok(dir) = soloplay_core::config::cache_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
     let Ok(file) = std::fs::File::create(dir.join("soloplay.log")) else { return };
     let _ = tracing_subscriber::fmt()
@@ -79,11 +127,4 @@ fn init_logging() {
         .with_writer(std::sync::Mutex::new(file))
         .with_ansi(false)
         .try_init();
-}
-
-fn dirs_cache() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_CACHE_HOME")
-        .map(Into::into)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
-        .map(|d| d.join("soloplay"))
 }

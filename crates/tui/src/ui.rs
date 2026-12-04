@@ -11,13 +11,13 @@ use ratatui::{
 use soloplay_core::{Repeat, Status};
 
 // Palette (themes arrive in milestone 5).
-const ACCENT: Color = Color::Rgb(180, 140, 255);
-const ACCENT2: Color = Color::Rgb(120, 220, 200);
-const TEXT: Color = Color::Rgb(225, 225, 240);
-const DIM: Color = Color::Rgb(120, 120, 145);
-const FAINT: Color = Color::Rgb(70, 70, 90);
-const WARN: Color = Color::Rgb(255, 190, 90);
-const ERR: Color = Color::Rgb(255, 110, 120);
+pub const ACCENT: Color = Color::Rgb(180, 140, 255);
+pub const ACCENT2: Color = Color::Rgb(120, 220, 200);
+pub const TEXT: Color = Color::Rgb(225, 225, 240);
+pub const DIM: Color = Color::Rgb(120, 120, 145);
+pub const FAINT: Color = Color::Rgb(70, 70, 90);
+pub const WARN: Color = Color::Rgb(255, 190, 90);
+pub const ERR: Color = Color::Rgb(255, 110, 120);
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -52,7 +52,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
-fn spinner() -> &'static str {
+pub fn spinner() -> &'static str {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     SPINNER[(t.as_millis() / 100) as usize % SPINNER.len()]
 }
