@@ -45,7 +45,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     if queue.width > 0 {
         // Album art card on top of Up Next, when there's art and room.
-        let has_art = app.art.as_ref().is_some_and(|a| a.img.is_some());
+        let has_art = app.cfg.album_art && app.art.as_ref().is_some_and(|a| a.img.is_some());
         let q = if has_art && queue.height >= 24 {
             let rpc = app.art.as_ref().map(|a| a.rows_per_col()).unwrap_or(0.5);
             let img_h = (((queue.width - 2) as f32) * rpc).round() as u16;
@@ -65,6 +65,64 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     if app.help {
         draw_help(f);
+    }
+    if app.menu.is_some() {
+        draw_menu(f, app);
+    }
+}
+
+fn draw_menu(f: &mut Frame, app: &mut App) {
+    let Some(m) = app.menu.as_mut() else { return };
+    let screen = f.area();
+    let label_w = m.items.iter().map(|i| unicode_width::UnicodeWidthStr::width(i.label.as_str())).max().unwrap_or(10);
+    let hint_w = m.items.iter().map(|i| i.hint.len()).max().unwrap_or(0);
+    let palette = m.query.is_some();
+    let w = if palette { 56 } else { (label_w + hint_w + 8).clamp(24, 54) as u16 }.min(screen.width);
+    let list_h = m.items.len().min(if palette { 14 } else { 12 }) as u16;
+    let h = (list_h + 2 + if palette { 2 } else { 0 }).min(screen.height);
+    let r = match m.at {
+        Some((x, y)) => {
+            let x = x.min(screen.width.saturating_sub(w));
+            let y = if y + h > screen.height { y.saturating_sub(h) } else { y + 1 };
+            Rect::new(x, y, w, h)
+        }
+        None => {
+            let [r] = Layout::horizontal([Constraint::Length(w)]).flex(Flex::Center).areas(screen);
+            let [r] = Layout::vertical([Constraint::Length(h)]).flex(Flex::Center).areas(r);
+            r
+        }
+    };
+    f.render_widget(Clear, r);
+    let block = panel(&m.title).border_style(Style::new().fg(p().accent));
+    let mut inner = block.inner(r);
+    f.render_widget(block, r);
+    if let Some(q) = &m.query {
+        let line = Line::from(vec![" › ".fg(p().accent).bold(), Span::from(q.clone()).fg(p().text).bold(), "▏".fg(p().accent)]);
+        f.render_widget(Paragraph::new(line).style(Style::new().bg(p().sel_bg)), Rect::new(inner.x, inner.y, inner.width, 1));
+        inner.y += 2;
+        inner.height = inner.height.saturating_sub(2);
+    }
+    let rows = inner.height as usize;
+    let start = m.sel.saturating_sub(rows.saturating_sub(1));
+    m.rows = Rect::new(inner.x, inner.y, inner.width, rows.min(m.shown.len().saturating_sub(start)) as u16);
+    let iw = inner.width as usize;
+    let lines: Vec<Line> = m.shown.iter().enumerate().skip(start).take(rows)
+        .map(|(n, &i)| {
+            let it = &m.items[i];
+            let sel = n == m.sel;
+            let hint = format!("{} ", it.hint);
+            let lw = iw.saturating_sub(hint.len() + 1);
+            let st = if sel { Style::new().fg(p().on_accent).bg(p().accent).bold() } else { Style::new().fg(p().text) };
+            Line::from(vec![
+                Span::from(format!(" {}", cell(&it.label, lw))).style(st),
+                Span::from(hint).style(if sel { st } else { Style::new().fg(p().faint) }),
+            ])
+        })
+        .collect();
+    if lines.is_empty() {
+        f.render_widget(Paragraph::new(" no matching command".fg(p().faint)), inner);
+    } else {
+        f.render_widget(Paragraph::new(lines), inner);
     }
 }
 
@@ -445,7 +503,7 @@ pub fn spinner() -> &'static str {
     SPINNER[(t.as_millis() / 100) as usize % SPINNER.len()]
 }
 
-fn fmt_ms(ms: u64) -> String {
+pub fn fmt_ms(ms: u64) -> String {
     let s = ms / 1000;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
@@ -690,6 +748,7 @@ fn draw_help(f: &mut Frame) {
         ("u", "show/hide Up Next"),
         ("t  T", "next theme · album-art accent on/off"),
         ("y", "lyrics (synced, from lrclib.net)"),
+        ("ctrl+p", "command palette: every action, fuzzy"),
         ("", ""),
         ("Playback", ""),
         ("space", "play / pause"),
@@ -702,7 +761,7 @@ fn draw_help(f: &mut Frame) {
         ("", ""),
         ("Mouse", ""),
         ("click / double", "select / play or open"),
-        ("right-click", "back"),
+        ("right-click", "row menu: queue, find artist/album, copy link"),
         ("buttons, bars", "click; drag progress & volume"),
         ("scroll", "lists · over progress: seek · player row: volume"),
     ];

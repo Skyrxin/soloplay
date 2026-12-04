@@ -6,6 +6,7 @@ use soloplay_core::library::{Album, Artist, Episode, Library, Playlist, Playlist
 use soloplay_core::{AuthState, Command, Event, Playback, Position, QueueEntry, Repeat, Status, Track};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+use crate::menu::{Action, Item, Menu};
 
 const SEEK_STEP_MS: i64 = 5_000;
 const VOL_STEP: i16 = 5;
@@ -119,7 +120,8 @@ pub enum Row<'a> {
 pub enum Effect {
     Soloist(Command),
     /// Play `context` (optionally starting at `offset`) on Soloist via the Web API.
-    Play { context: String, offset: Option<String> },
+    /// `position`: start this far in (podcast resume).
+    Play { context: String, offset: Option<String>, position: Option<u64> },
     OpenPlaylist(Playlist),
     OpenAlbum(Album),
     OpenArtist(Artist),
@@ -202,6 +204,9 @@ pub struct App {
     pub theme_idx: usize,
     pub art: Option<crate::art::Art>,
     art_accent: Option<(ratatui::style::Color, ratatui::style::Color)>,
+    pub menu: Option<Menu>,
+    /// Kept alive: on X11 the copied text vanishes when the owner drops.
+    clipboard: Option<arboard::Clipboard>,
     /// Lyrics by track URI.
     pub lyrics: HashMap<String, Load<Option<soloplay_core::lyrics::Lyrics>>>,
 }
@@ -242,6 +247,8 @@ impl App {
             art,
             art_accent: None,
             lyrics: HashMap::new(),
+            menu: None,
+            clipboard: None,
         };
         app.apply_theme();
         app
@@ -886,18 +893,23 @@ impl App {
         }
         let sel = self.nav().sel;
         let ctx = self.context_uri();
-        enum Act { None, Play(String, Option<String>), Single(String), Open(View), NeedsUser }
+        enum Act { None, Play(String, Option<String>, Option<u64>), Single(String), Open(View), NeedsUser }
         let act = match self.rows().get(sel) {
             Some(Row::PlayAll) => match &ctx {
-                Some(c) => Act::Play(c.clone(), None),
+                Some(c) => Act::Play(c.clone(), None, None),
                 None => Act::NeedsUser,
             },
             Some(Row::Track { t, ctx: tctx, .. }) => match (tctx, &ctx) {
-                (TrackCtx::Liked, _) if !self.lib.user_id.is_empty() => Act::Play(self.lib.liked_uri(), Some(t.uri.clone())),
-                (TrackCtx::View, Some(c)) => Act::Play(c.clone(), Some(t.uri.clone())),
+                (TrackCtx::Liked, _) if !self.lib.user_id.is_empty() => Act::Play(self.lib.liked_uri(), Some(t.uri.clone()), None),
+                (TrackCtx::View, Some(c)) => Act::Play(c.clone(), Some(t.uri.clone()), None),
                 _ => Act::Single(t.uri.clone()),
             },
-            Some(Row::Episode(e)) => Act::Play(ctx.clone().unwrap_or_else(|| e.uri.clone()), Some(e.uri.clone())),
+            Some(Row::Episode(e)) => Act::Play(
+                ctx.clone().unwrap_or_else(|| e.uri.clone()),
+                Some(e.uri.clone()),
+                // Resume where you left off (unless finished or nearly so).
+                (!e.fully_played && e.resume_ms > 10_000 && e.resume_ms + 30_000 < e.duration_ms).then_some(e.resume_ms),
+            ),
             Some(Row::Playlist(p)) => Act::Open(View::Playlist((*p).clone())),
             Some(Row::Album(a)) => Act::Open(View::Album((*a).clone())),
             Some(Row::Artist(a)) => Act::Open(View::Artist((*a).clone())),
@@ -905,7 +917,12 @@ impl App {
             _ => Act::None,
         };
         match act {
-            Act::Play(context, offset) => vec![Effect::Play { context, offset }],
+            Act::Play(context, offset, position) => {
+                if let Some(ms) = position {
+                    self.toast(format!("Resuming at {}", crate::ui::fmt_ms(ms)));
+                }
+                vec![Effect::Play { context, offset, position }]
+            }
             Act::Single(uri) => vec![Effect::Soloist(Command::Play(Some(uri)))],
             Act::NeedsUser => {
                 self.toast("Still loading your account, try again in a second.");
@@ -978,6 +995,140 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------ menus
+
+    fn open_palette(&mut self) {
+        let now = self.pb.as_ref().and_then(|p| p.item.as_ref()).map(|t| t.uri.clone());
+        self.menu = Some(Menu::palette(crate::menu::all_commands(self.cfg.notifications, self.cfg.album_art, now.as_deref())));
+    }
+
+    /// Right-click menu for content row `i`.
+    fn open_row_menu(&mut self, i: usize, at: (u16, u16)) {
+        let (title, items) = match self.rows().get(i) {
+            Some(Row::Track { t, .. }) => {
+                let mut v = vec![
+                    Item::new("Play", "enter", Action::Activate(i)),
+                    Item::new("Add to queue", "", Action::AddToQueue(t.uri.clone())),
+                ];
+                if let Some(a) = t.artists.first() {
+                    v.push(Item::new(format!("Find artist: {a}"), "", Action::SearchFor(a.clone())));
+                }
+                if !t.album.is_empty() {
+                    v.push(Item::new(format!("Find album: {}", t.album), "", Action::SearchFor(format!("{} {}", t.album, t.artists.first().cloned().unwrap_or_default()))));
+                }
+                v.push(Item::new("Copy link", "", Action::CopyLink(t.uri.clone())));
+                (t.title.clone(), v)
+            }
+            Some(Row::Episode(e)) => (e.name.clone(), vec![
+                Item::new("Play", "enter", Action::Activate(i)),
+                Item::new("Add to queue", "", Action::AddToQueue(e.uri.clone())),
+                Item::new("Copy link", "", Action::CopyLink(e.uri.clone())),
+            ]),
+            Some(Row::Playlist(pl)) => (pl.name.clone(), vec![Item::new("Open", "enter", Action::Activate(i)), Item::new("Copy link", "", Action::CopyLink(pl.uri.clone()))]),
+            Some(Row::Album(a)) => (a.name.clone(), vec![
+                Item::new("Open", "enter", Action::Activate(i)),
+                Item::new(format!("Find artist: {}", a.artists.first().cloned().unwrap_or_default()), "", Action::SearchFor(a.artists.first().cloned().unwrap_or_default())),
+                Item::new("Copy link", "", Action::CopyLink(a.uri.clone())),
+            ]),
+            Some(Row::Artist(a)) => (a.name.clone(), vec![Item::new("Open", "enter", Action::Activate(i)), Item::new("Copy link", "", Action::CopyLink(a.uri.clone()))]),
+            Some(Row::Show(sh)) => (sh.name.clone(), vec![Item::new("Open", "enter", Action::Activate(i)), Item::new("Copy link", "", Action::CopyLink(sh.uri.clone()))]),
+            Some(Row::PlayAll) => ("Play all".into(), vec![Item::new("Play", "enter", Action::Activate(i))]),
+            _ => return,
+        };
+        self.menu = Some(Menu::context(title, items, Some(at)));
+    }
+
+    fn on_menu_key(&mut self, k: KeyEvent) -> Vec<Effect> {
+        let Some(m) = self.menu.as_mut() else { return vec![] };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Esc => self.menu = None,
+            KeyCode::Char('p') if ctrl => self.menu = None,
+            KeyCode::Up => m.move_sel(-1),
+            KeyCode::Down | KeyCode::Tab => m.move_sel(1),
+            KeyCode::Char('k') if ctrl || m.query.is_none() => m.move_sel(-1),
+            KeyCode::Char('j') if ctrl || m.query.is_none() => m.move_sel(1),
+            KeyCode::Enter => {
+                let act = m.selected().map(|i| i.action.clone());
+                self.menu = None;
+                if let Some(a) = act {
+                    return self.run_action(a);
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(q) = m.query.as_mut() {
+                    q.pop();
+                    m.refilter();
+                }
+            }
+            KeyCode::Char('u') if ctrl => {
+                if let Some(q) = m.query.as_mut() {
+                    q.clear();
+                    m.refilter();
+                }
+            }
+            KeyCode::Char(c) if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                if let Some(q) = m.query.as_mut() {
+                    q.push(c);
+                    m.refilter();
+                } else if c == 'q' {
+                    self.menu = None;
+                }
+            }
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn run_action(&mut self, a: Action) -> Vec<Effect> {
+        match a {
+            Action::Key(c) => self.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)),
+            Action::Activate(i) => {
+                self.focus = Focus::Content;
+                self.nav_mut().sel = i;
+                self.activate()
+            }
+            Action::AddToQueue(uri) => {
+                self.toast("Added to queue");
+                vec![Effect::Soloist(Command::AddToQueue(uri)), Effect::Soloist(Command::GetQueue(50))]
+            }
+            Action::CopyLink(uri) => {
+                let Some(link) = crate::menu::web_link(&uri) else { return vec![] };
+                if self.clipboard.is_none() {
+                    self.clipboard = arboard::Clipboard::new().ok();
+                }
+                match self.clipboard.as_mut().map(|c| c.set_text(link.clone())) {
+                    Some(Ok(())) => self.toast(format!("Copied {link}")),
+                    _ => self.toast("Couldn't reach the clipboard"),
+                }
+                vec![]
+            }
+            Action::SearchFor(q) => {
+                self.open_search();
+                self.search.query = q;
+                self.search.editing = false;
+                self.research();
+                vec![]
+            }
+            Action::ToggleNotifications => {
+                self.cfg.notifications = !self.cfg.notifications;
+                self.cfg_dirty = true;
+                self.toast(if self.cfg.notifications { "Notifications on" } else { "Notifications off" });
+                vec![]
+            }
+            Action::ToggleAlbumArt => {
+                self.cfg.album_art = !self.cfg.album_art;
+                self.cfg_dirty = true;
+                if self.cfg.album_art && self.art.is_none() {
+                    self.toast("Album art on (restart soloplay to show it)");
+                } else {
+                    self.toast(if self.cfg.album_art { "Album art on" } else { "Album art off" });
+                }
+                vec![]
+            }
+        }
+    }
+
     // ------------------------------------------------------------ input
 
     pub fn on_input(&mut self, ev: TermEvent) -> Vec<Effect> {
@@ -999,6 +1150,13 @@ impl App {
         }
         if ctrl && k.code == KeyCode::Char('c') {
             self.quit = true;
+            return vec![];
+        }
+        if self.menu.is_some() {
+            return self.on_menu_key(k);
+        }
+        if ctrl && k.code == KeyCode::Char('p') {
+            self.open_palette();
             return vec![];
         }
         if self.typing() {
@@ -1076,6 +1234,33 @@ impl App {
 
     fn on_mouse(&mut self, m: MouseEvent) -> Vec<Effect> {
         let p = Pt::new(m.column, m.row);
+        if let Some(menu) = self.menu.as_mut() {
+            let r = menu.rows;
+            match m.kind {
+                MouseEventKind::Down(MouseButton::Left) if r.contains(p) => {
+                    let i = (m.row - r.y) as usize;
+                    if i < menu.shown.len() {
+                        menu.sel = i;
+                        let a = menu.selected().map(|it| it.action.clone());
+                        self.menu = None;
+                        if let Some(a) = a {
+                            return self.run_action(a);
+                        }
+                    }
+                }
+                MouseEventKind::Moved if r.contains(p) => {
+                    let i = (m.row - r.y) as usize;
+                    if i < menu.shown.len() {
+                        menu.sel = i;
+                    }
+                }
+                MouseEventKind::ScrollUp => menu.move_sel(-1),
+                MouseEventKind::ScrollDown => menu.move_sel(1),
+                MouseEventKind::Down(_) => self.menu = None,
+                _ => {}
+            }
+            return vec![];
+        }
         if self.help {
             if matches!(m.kind, MouseEventKind::Down(_)) {
                 self.help = false;
@@ -1132,8 +1317,19 @@ impl App {
                 }
                 vec![]
             }
-            MouseEventKind::Down(MouseButton::Right) if h.content.contains(p) || h.content_rows.contains(p) => {
-                // Right-click = back (like a browser's back gesture).
+            MouseEventKind::Down(MouseButton::Right) if h.content_rows.contains(p) => {
+                let row = self.nav().scroll + (m.row - h.content_rows.y) as usize;
+                if row < self.rows().len() {
+                    self.focus = Focus::Content;
+                    self.nav_mut().sel = row;
+                    self.open_row_menu(row, (m.column, m.row));
+                } else {
+                    self.back();
+                }
+                vec![]
+            }
+            MouseEventKind::Down(MouseButton::Right) if h.content.contains(p) => {
+                // Right-click outside the rows = back.
                 self.back();
                 vec![]
             }

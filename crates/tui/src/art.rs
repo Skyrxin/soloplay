@@ -20,10 +20,6 @@ impl Art {
         Self { picker, wanted: String::new(), img: None, proto: None }
     }
 
-    pub fn protocol_name(&self) -> String {
-        format!("{:?}", self.picker.protocol_type()).to_lowercase()
-    }
-
     pub fn set_image(&mut self, url: String, img: Arc<DynamicImage>) {
         if url == self.wanted {
             self.img = Some((url, img));

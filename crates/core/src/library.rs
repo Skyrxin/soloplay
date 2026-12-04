@@ -331,10 +331,13 @@ pub async fn fetch_episodes(api: &WebApi, sh: &Show) -> Result<Vec<Episode>> {
 /// Start `context_uri` on Soloist at `offset_uri` (a track/episode inside
 /// it), through the Web API. Soloist's device id is the same as its
 /// `.device_id` file.
-pub async fn play_context(api: &WebApi, device_id: &str, context_uri: &str, offset_uri: Option<&str>) -> Result<()> {
+pub async fn play_context(api: &WebApi, device_id: &str, context_uri: &str, offset_uri: Option<&str>, position_ms: Option<u64>) -> Result<()> {
     let mut body = json!({ "context_uri": context_uri });
     if let Some(o) = offset_uri {
         body["offset"] = json!({ "uri": o });
+    }
+    if let Some(ms) = position_ms {
+        body["position_ms"] = json!(ms);
     }
     api.put(&format!("me/player/play?device_id={device_id}"), Some(&body)).await?;
     Ok(())

@@ -470,3 +470,14 @@ the real account:
 - The filter is per view, so each list keeps its own.
 
 **Measured:** about 4.6 MB RSS; filtering 946 songs feels instant.
+
+## 15. Milestone 5 results (polish)
+
+- **Media keys / MPRIS** (`desktop.rs`): own thread + local runtime (mpris-server is !Send). Play/pause/next/prev/seek/volume/shuffle/loop from GNOME media widget, playerctl, keyboard media keys. Metadata incl. art URL. Verified over D-Bus.
+- **Notifications**: on track change, sent once the cover is cached so it carries the art; replaces the previous one (same id). Toggle in palette / `notifications` in config.
+- **Album art** (`art.rs`): ratatui-image, protocol detected at startup (kitty/sixel/iTerm2, else half-blocks). 640 px cover cached in ~/.cache/soloplay/art, decoded off the UI thread, card above Up Next when the column is ≥ 24 rows.
+- **Themes** (`theme.rs`): soloplay, catppuccin, dracula, gruvbox, nord, tokyo-night (`t`); accent + accent2 from the cover's dominant saturated hue (`T` toggles). Saved to config.
+- **Lyrics** (`core/lyrics.rs`): LRCLIB get → search fallback (±8 s duration), cached as JSON incl. "none found". Synced view keeps the current line a third down; plain lyrics fallback; instrumental. Only title/artist/album/duration are sent.
+- **Command palette** (Ctrl+P, fuzzy) and **right-click row menu** (play, add to queue, find artist/album, copy open.spotify.com link). Right-click on empty space still goes back.
+- **Podcast resume**: episodes play from `resume_point` via `position_ms` (skipped if < 10 s in or < 30 s left). Not live-tested (would interrupt the user's listening).
+- **Memory**: the earlier "4.6 MB" figure was wrong; real RSS was ~41 MB at M4. Now 2 tokio workers + `mallopt(M_ARENA_MAX, 2)`: ~27 MB at start, ~41 MB steady after browsing, no growth over repeated use. Binary 10 MB (image decoding + zbus).

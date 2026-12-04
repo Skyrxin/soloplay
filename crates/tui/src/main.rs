@@ -1,6 +1,7 @@
 mod app;
 mod art;
 mod desktop;
+mod menu;
 mod setup;
 mod theme;
 mod ui;
@@ -35,8 +36,18 @@ enum Mode {
     Update,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // A music player idles most of the time: few threads, and one malloc
+    // arena per thread is wasted memory (~10 MB saved). Must run before any
+    // thread starts.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+    tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?.block_on(real_main())
+}
+
+async fn real_main() -> Result<()> {
     let mode = match std::env::args().nth(1).as_deref() {
         None => Mode::Play,
         Some("setup") => Mode::Setup,
@@ -155,7 +166,7 @@ fn dispatch(eff: Effect, session: &Session, api: Option<&WebApi>, tx: &Unbounded
         match eff {
             Effect::Soloist(c) => session.send(c),
             // No Web API yet: Soloist can still play a single URI.
-            Effect::Play { context, offset } => session.send(Command::Play(Some(offset.unwrap_or(context)))),
+            Effect::Play { context, offset, .. } => session.send(Command::Play(Some(offset.unwrap_or(context)))),
             _ => {
                 let _ = tx.send(LibMsg::PlayFailed("not connected to Spotify yet".into()));
             }
@@ -166,14 +177,14 @@ fn dispatch(eff: Effect, session: &Session, api: Option<&WebApi>, tx: &Unbounded
     let err = |e: anyhow::Error| format!("{e:#}");
     match eff {
         Effect::Soloist(c) => session.send(c),
-        Effect::Play { context, offset } => {
+        Effect::Play { context, offset, position } => {
             let session = session.clone();
             tokio::spawn(async move {
                 let Some(device) = library::soloist_device_id() else {
                     session.send(Command::Play(Some(offset.unwrap_or(context))));
                     return;
                 };
-                if let Err(e) = library::play_context(&api, &device, &context, offset.as_deref()).await {
+                if let Err(e) = library::play_context(&api, &device, &context, offset.as_deref(), position).await {
                     tracing::warn!("play_context failed: {e:#}");
                     // Fall back to Soloist directly (plays the item without its context).
                     session.send(Command::Play(Some(offset.unwrap_or(context))));

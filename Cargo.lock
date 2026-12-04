@@ -2976,6 +2976,7 @@ dependencies = [
  "crossterm",
  "futures-util",
  "image",
+ "libc",
  "mpris-server",
  "notify-rust",
  "nucleo-matcher",
