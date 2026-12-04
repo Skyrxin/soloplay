@@ -3,10 +3,11 @@
 //! Parsing is deliberately lenient (missing fields become defaults) so a new
 //! Soloist build that adds fields never breaks the UI.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub uri: String,
     pub kind: String,

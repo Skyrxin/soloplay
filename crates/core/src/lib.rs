@@ -4,8 +4,10 @@ pub mod auth;
 pub mod config;
 pub mod daemon;
 pub mod install;
+pub mod library;
 pub mod model;
 pub mod session;
+pub mod webapi;
 
 pub use config::Config;
 pub use daemon::DaemonConfig;

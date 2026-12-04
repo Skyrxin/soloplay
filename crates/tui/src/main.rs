@@ -8,9 +8,12 @@ use crossterm::{
     execute,
 };
 use futures_util::StreamExt;
-use soloplay_core::{Config, DaemonConfig, Event, Session};
+use app::{Effect, LibMsg};
+use soloplay_core::library::{self, Library};
+use soloplay_core::webapi::WebApi;
+use soloplay_core::{Command, Config, DaemonConfig, Event, Session};
 use std::time::Duration;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 const HELP: &str = "\
 soloplay: a fast terminal Spotify player built on Spotify Soloist
@@ -78,17 +81,127 @@ async fn app_main(term: &mut ratatui::DefaultTerminal, cfg: &mut Config, mode: M
     }
     let dcfg = DaemonConfig::from_config(cfg)?;
     let (session, events) = Session::start(dcfg.clone());
-    run(term, &session, events, dcfg.device_name).await?;
+    // Cached library: on screen with the first frame (~2 ms to read).
+    let lib = library::load_library();
+    let (lib_tx, lib_rx) = mpsc::unbounded_channel();
+    let (api_tx, api_rx) = tokio::sync::oneshot::channel();
+    let api_expected = cfg.client_id.is_some();
+    if let Some(id) = cfg.client_id.clone() {
+        tokio::spawn(sync_library(id, lib.clone(), lib_tx.clone(), api_tx));
+    }
+    run(term, &session, events, lib_rx, lib_tx, api_rx, App::new(dcfg.device_name, lib, api_expected)).await?;
     Ok(Some(session))
 }
 
+use app::App;
+
+/// Connect to the Web API and refresh every library section in parallel.
+/// Each section is sent to the UI as soon as it arrives.
+async fn sync_library(
+    client_id: String,
+    cached: Library,
+    tx: UnboundedSender<LibMsg>,
+    api_out: tokio::sync::oneshot::Sender<WebApi>,
+) {
+    let api = match WebApi::connect(&client_id).await {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = tx.send(LibMsg::ApiUnavailable(format!("Spotify login problem: {e:#}. Run `soloplay setup`.")));
+            return;
+        }
+    };
+    let _ = api_out.send(api.clone());
+    let me = match library::user_id(&api).await {
+        Ok(id) => id,
+        Err(e) => {
+            let _ = tx.send(LibMsg::ApiUnavailable(format!("Couldn't reach Spotify: {e:#}")));
+            return;
+        }
+    };
+    let _ = tx.send(LibMsg::UserId(me.clone()));
+    tokio::join!(
+        async { let _ = tx.send(LibMsg::Liked(e(library::fetch_liked(&api, &cached.liked).await))); },
+        async { let _ = tx.send(LibMsg::Playlists(e(library::fetch_playlists(&api, &me).await))); },
+        async { let _ = tx.send(LibMsg::Albums(e(library::fetch_albums(&api).await))); },
+        async { let _ = tx.send(LibMsg::Artists(e(library::fetch_artists(&api).await))); },
+        async { let _ = tx.send(LibMsg::Shows(e(library::fetch_shows(&api).await))); },
+    );
+}
+
+fn e<T>(r: anyhow::Result<T>) -> Result<T, String> {
+    r.map_err(|e| format!("{e:#}"))
+}
+
+/// Carry out an effect: Soloist commands go straight to the session;
+/// Web API work runs as a background task that reports back on `tx`.
+fn dispatch(eff: Effect, session: &Session, api: Option<&WebApi>, tx: &UnboundedSender<LibMsg>) {
+    let Some(api) = api.cloned() else {
+        match eff {
+            Effect::Soloist(c) => session.send(c),
+            // No Web API yet: Soloist can still play a single URI.
+            Effect::Play { context, offset } => session.send(Command::Play(Some(offset.unwrap_or(context)))),
+            _ => {
+                let _ = tx.send(LibMsg::PlayFailed("not connected to Spotify yet".into()));
+            }
+        }
+        return;
+    };
+    let tx = tx.clone();
+    let err = |e: anyhow::Error| format!("{e:#}");
+    match eff {
+        Effect::Soloist(c) => session.send(c),
+        Effect::Play { context, offset } => {
+            let session = session.clone();
+            tokio::spawn(async move {
+                let Some(device) = library::soloist_device_id() else {
+                    session.send(Command::Play(Some(offset.unwrap_or(context))));
+                    return;
+                };
+                if let Err(e) = library::play_context(&api, &device, &context, offset.as_deref()).await {
+                    tracing::warn!("play_context failed: {e:#}");
+                    // Fall back to Soloist directly (plays the item without its context).
+                    session.send(Command::Play(Some(offset.unwrap_or(context))));
+                }
+            });
+        }
+        Effect::OpenPlaylist(p) => {
+            tokio::spawn(async move {
+                let r = library::fetch_playlist(&api, &p).await.map_err(err);
+                let _ = tx.send(LibMsg::Playlist(p.id, r));
+            });
+        }
+        Effect::OpenAlbum(a) => {
+            tokio::spawn(async move {
+                let r = library::fetch_album_tracks(&api, &a).await.map_err(err);
+                let _ = tx.send(LibMsg::AlbumTracks(a.id, r));
+            });
+        }
+        Effect::OpenArtist(a) => {
+            tokio::spawn(async move {
+                let r = library::fetch_artist_albums(&api, &a).await.map_err(err);
+                let _ = tx.send(LibMsg::ArtistAlbums(a.id, r));
+            });
+        }
+        Effect::OpenShow(s) => {
+            tokio::spawn(async move {
+                let r = library::fetch_episodes(&api, &s).await.map_err(err);
+                let _ = tx.send(LibMsg::Episodes(s.id, r));
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run(
     term: &mut ratatui::DefaultTerminal,
     session: &Session,
     mut events: UnboundedReceiver<Event>,
-    device_name: String,
+    mut lib_rx: UnboundedReceiver<LibMsg>,
+    lib_tx: UnboundedSender<LibMsg>,
+    mut api_rx: tokio::sync::oneshot::Receiver<WebApi>,
+    mut app: App,
 ) -> Result<()> {
-    let mut app = app::App::new(device_name);
+    let mut api: Option<WebApi> = None;
     let mut input = EventStream::new();
     // Only drives redraws while something moves (progress, spinners).
     let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -99,11 +212,19 @@ async fn run(
         tokio::select! {
             Some(e) = events.recv() => {
                 app.on_event(e);
-                // Coalesce bursts (connect sends several frames at once).
                 while let Ok(e) = events.try_recv() { app.on_event(e); }
             }
+            Some(m) = lib_rx.recv() => {
+                app.on_lib(m);
+                while let Ok(m) = lib_rx.try_recv() { app.on_lib(m); }
+                if std::mem::take(&mut app.lib_dirty) {
+                    let snapshot = app.lib.clone();
+                    tokio::task::spawn_blocking(move || library::store_cached("library.json", &snapshot));
+                }
+            }
+            Ok(a) = &mut api_rx, if api.is_none() => api = Some(a),
             Some(Ok(ev)) = input.next() => {
-                for cmd in app.on_input(ev) { session.send(cmd); }
+                for eff in app.on_input(ev) { dispatch(eff, session, api.as_ref(), &lib_tx); }
             }
             _ = tick.tick() => {
                 if !app.animating() { continue; }

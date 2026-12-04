@@ -405,3 +405,48 @@ parameters, an old-tab reply, Cancel, retry, and Esc freeing port 8989.
 
 **Not tested end to end:** a real Agree click, because it needs a person in
 the browser. The same PKCE code was already proven in the spike.
+
+## 13. Milestone 3 — done (2026-12-04)
+
+**Endpoints your app can use** (dev mode, Feb 2026 rules), checked against
+the real account:
+
+| Endpoint | Result |
+|---|---|
+| `/me/tracks` | 946 |
+| `/me/playlists` | 75; the field is now `items.total` |
+| `/me/albums` | 132 |
+| `/me/following` | 46 |
+| `/me/shows` | 2 |
+| `/shows/{id}/episodes` | works, includes `resume_point` |
+| `/albums/{id}/tracks` | works |
+| `/artists/{id}/albums` | **maximum limit 10** |
+| `/playlists/{id}/items` | owned or collaborative only; anything else returns **403**, and the old `/tracks` path returns 403 too |
+| `PUT /me/player/play` | works with `device_id` = Soloist's `.device_id`, the same UUID |
+
+**Library** (`core::library`, `core::webapi`)
+- The cache in `~/.cache/soloplay/library/` is read in about 2 ms at startup,
+  so the first frame is already full.
+- Sync runs all five sections in parallel and updates each as it arrives.
+- Liked Songs are rechecked with one request (count and newest song) instead
+  of 19 pages.
+- Playlist songs are cached by `snapshot_id`. Album tracks are cached forever.
+- Pages after the first are fetched four at a time. Rate limits (429) are
+  retried with backoff, and an expired token (401) is refreshed.
+- Followed playlists: soloplay shows Play plus an explanation. Once one is
+  playing, its songs are listed from Soloist's queue.
+
+**UI**
+- Sidebar with the five sections and counts. Content list with breadcrumbs, a
+  clickable ‹ back, and a scrollbar.
+- Track columns adapt to the width and are measured in screen columns, so
+  Arabic text and emoji line up. The playing track is marked ▶.
+- Enter or double-click plays in context: the track starts within its
+  playlist or album through the Web API, and falls back to Soloist playing
+  just that URI.
+- Right-click goes back. The mouse wheel moves the selection.
+- Keys: `1`–`5` sections, `Tab` focus, `u` toggles Up Next, `g`/`G`,
+  PgUp/PgDn, `Ctrl-D`/`Ctrl-U`.
+
+**Measured:** cached library on screen in under 250 ms from launch, about
+4 MB RSS, cold sync 3 s, warm sync about 0.25 s.
