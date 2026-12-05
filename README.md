@@ -1,5 +1,7 @@
 # soloplay
 
+[![CI](https://github.com/Skyrxin/soloplay/actions/workflows/ci.yml/badge.svg)](https://github.com/Skyrxin/soloplay/actions/workflows/ci.yml)
+
 A fast terminal Spotify player you can drive with the mouse or the keyboard.
 Playback is handled by **Spotify Soloist**, Spotify's official headless
 player, so the audio comes straight from Spotify. There's no reverse-engineered
@@ -112,6 +114,10 @@ cargo build --release -p soloplay
 
 `scripts/release.sh` builds the `.deb`, `.rpm` and tarball. It needs
 `cargo-zigbuild`, `cargo-deb`, `cargo-generate-rpm` and Zig.
+
+To publish a release, bump `version` in `Cargo.toml`, commit, then
+`git tag v0.2.0 && git push origin v0.2.0`. GitHub Actions builds every
+package and attaches it to the release.
 
 ## License
 
