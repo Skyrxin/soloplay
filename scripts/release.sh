@@ -8,6 +8,8 @@ TRIPLE=x86_64-unknown-linux-gnu
 OUT=dist
 rm -rf "$OUT"; mkdir -p "$OUT"
 
+# Don't embed build-machine paths (e.g. /home/<user>/.cargo/...) in the binary.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$(pwd)=/soloplay --remap-path-prefix=$HOME=/home"
 cargo zigbuild --release -p soloplay --target "$TRIPLE.2.28"
 BIN="target/$TRIPLE/release/soloplay"
 

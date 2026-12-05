@@ -210,7 +210,7 @@ timers (progress) ───┘
 │ ✎ Lyrics         │   ♪ synced line highlighted                 │
 ├──────────────────┴─────────────────────────────────────────────┤
 │ ▓▓▓▓  WAKIN UP FLEX — GTAVI          ⇄  ⏮  ⏸  ⏭  ↻    🔊 ▮▮▮▯ │
-│ ▓▓▓▓  ━━━━━━━━━━━━━━━●────────────────  1:12 / 2:58  · Rain-PC│
+│ ▓▓▓▓  ━━━━━━━━━━━━━━━●────────────────  1:12 / 2:58  · my-pc  │
 └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -313,7 +313,7 @@ pane plus a mini player.
 | `/me/tracks` (Liked Songs) | 200, 125 ms, total 944 |
 | `/me/playlists` | 200, 299 ms, total 75 (spotify_player showed 102 using ncspot's app; check the difference) |
 | `/me/shows` | 200, 157 ms, total 2 (podcasts tab works) |
-| `/me/player/devices` | 200, 84 ms, lists `Rain-PC[Speaker]`: the Web API can see Soloist, so "transfer playback" to it is possible |
+| `/me/player/devices` | 200, 84 ms, lists the Soloist device (`<hostname>[Speaker]`): the Web API can see Soloist, so "transfer playback" to it is possible |
 
 **Redirect without a port** (`http://127.0.0.1/callback` with the port picked
 at runtime): Spotify answered "Not matching configuration" on the first try.
