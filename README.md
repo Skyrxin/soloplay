@@ -9,11 +9,6 @@ streaming, and nothing breaks when Spotify changes its protocol.
 
 ![soloplay in a full-screen terminal: library, Liked Songs, album art and Up Next](screenshots/soloplay_fullscreen.png)
 
-<p align="center">
-  <img src="screenshots/soloplay.png" alt="soloplay in a small terminal window, with the album cover in the player bar" width="640"><br>
-  <sub>In a smaller window the cover moves into the player bar.</sub>
-</p>
-
 - **Your library:** Liked Songs, playlists, albums, artists and podcasts, cached
   so they open instantly.
 - **Search:** fuzzy search over your library as you type, then Spotify-wide
@@ -70,6 +65,11 @@ for you:
 
 Run `soloplay doctor` at any time to check every part of the setup.
 
+<p align="center">
+  <img src="screenshots/soloplay.png" alt="soloplay in a small terminal window, with the album cover in the player bar" width="640"><br>
+  <sub>In a smaller window the cover moves into the player bar.</sub>
+</p>
+
 ## Keys
 
 | | |
@@ -112,19 +112,6 @@ These come from Spotify's rules for developer apps, not from soloplay:
   and collaborative playlists. Followed playlists still play, and while one
   plays its songs appear in Up Next.
 - **Search results are capped.** Spotify-wide search returns 10 results per type.
-
-## Building
-
-```sh
-cargo build --release -p soloplay
-```
-
-`scripts/release.sh` builds the `.deb`, `.rpm` and tarball. It needs
-`cargo-zigbuild`, `cargo-deb`, `cargo-generate-rpm` and Zig.
-
-To publish a release, bump `version` in `Cargo.toml`, commit, then
-`git tag v0.2.0 && git push origin v0.2.0`. GitHub Actions builds every
-package and attaches it to the release.
 
 ## License
 
