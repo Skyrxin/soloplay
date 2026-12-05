@@ -7,6 +7,13 @@ Playback is handled by **Spotify Soloist**, Spotify's official headless
 player, so the audio comes straight from Spotify. There's no reverse-engineered
 streaming, and nothing breaks when Spotify changes its protocol.
 
+![soloplay in a full-screen terminal: library, Liked Songs, album art and Up Next](screenshots/soloplay_fullscreen.png)
+
+<p align="center">
+  <img src="screenshots/soloplay.png" alt="soloplay in a small terminal window, with the album cover in the player bar" width="640"><br>
+  <sub>In a smaller window the cover moves into the player bar.</sub>
+</p>
+
 - **Your library:** Liked Songs, playlists, albums, artists and podcasts, cached
   so they open instantly.
 - **Search:** fuzzy search over your library as you type, then Spotify-wide
