@@ -18,18 +18,28 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let mut hits = Hits::default();
+    let screen = f.area();
+    // Where the album cover goes: a card above Up Next when that column is
+    // shown and tall enough for a useful card, otherwise a thumbnail in the
+    // player bar (which grows a little if the window has the height).
+    let has_art = app.cfg.album_art && app.art.as_ref().is_some_and(|a| a.img.is_some());
+    let queue_shown = app.show_queue && screen.width >= 120;
+    let body_h = screen.height.saturating_sub(1 + 5 + 1);
+    let art_in_queue = has_art && queue_shown && body_h >= MIN_ART_CARD + MIN_QUEUE;
+    let art_in_player = has_art && !art_in_queue && screen.width >= 50;
+    let player_h = if art_in_player && screen.height >= 22 { 7 } else { 5 };
     let [header, body, player, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
-        Constraint::Length(5),
+        Constraint::Length(player_h),
         Constraint::Length(1),
     ])
-    .areas(f.area());
+    .areas(screen);
 
     draw_header(f, app, header);
 
     let side_w = if body.width >= 80 { 26 } else { 0 };
-    let queue_w = if app.show_queue && body.width >= 120 { 42 } else { 0 };
+    let queue_w = if queue_shown { 42 } else { 0 };
     let [side, content, queue] = Layout::horizontal([
         Constraint::Length(side_w),
         Constraint::Min(20),
@@ -45,11 +55,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     if queue.width > 0 {
         // Album art card on top of Up Next, when there's art and room.
-        let has_art = app.cfg.album_art && app.art.as_ref().is_some_and(|a| a.img.is_some());
-        let q = if has_art && queue.height >= 24 {
+        let q = if art_in_queue {
+            // Ideal: a square cover as wide as the column. In short windows
+            // shrink it (it stays square, centered) and leave Up Next its rows.
             let rpc = app.art.as_ref().map(|a| a.rows_per_col()).unwrap_or(0.5);
             let img_h = (((queue.width - 2) as f32) * rpc).round() as u16;
-            let h = (img_h + 4).min(queue.height * 6 / 10);
+            let h = (img_h + 4).min(queue.height.saturating_sub(MIN_QUEUE)).max(MIN_ART_CARD);
             let [top, rest] = Layout::vertical([Constraint::Length(h), Constraint::Min(5)]).areas(queue);
             draw_art(f, app, top);
             rest
@@ -59,7 +70,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         hits.queue = q;
         draw_queue(f, app, q);
     }
-    draw_player(f, app, player, &mut hits);
+    draw_player(f, app, player, art_in_player, &mut hits);
     draw_footer(f, app, footer);
     app.hits = hits;
 
@@ -624,11 +635,30 @@ fn cell(s: &str, width: usize) -> String {
     format!("{t}{}", " ".repeat(pad))
 }
 
-fn draw_player(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
+/// Smallest useful cover card (5 image rows + title + borders) and the
+/// fewest rows Up Next keeps below it.
+const MIN_ART_CARD: u16 = 9;
+const MIN_QUEUE: u16 = 6;
+
+fn draw_player(f: &mut Frame, app: &mut App, area: Rect, thumb: bool, hits: &mut Hits) {
     let block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(p().faint));
-    let inner = block.inner(area);
+    let mut inner = block.inner(area);
     f.render_widget(block, area);
-    let [row1, _, row3] = Layout::vertical([Constraint::Length(1); 3]).areas(inner);
+    if thumb {
+        // Square thumbnail on the left, as tall as the bar.
+        let rpc = app.art.as_ref().map(|a| a.rows_per_col()).unwrap_or(0.5);
+        let w = ((inner.height as f32 / rpc).round() as u16).min(inner.width / 4);
+        let r = Rect::new(inner.x, inner.y, w, inner.height);
+        if let Some(proto) = app.art.as_mut().and_then(|a| a.protocol_for(r)) {
+            let sz = proto.size();
+            let y = r.y + r.height.saturating_sub(sz.height) / 2;
+            f.render_widget(ratatui_image::Image::new(proto), Rect::new(r.x, y, sz.width.min(r.width), sz.height.min(r.height)));
+        }
+        inner.x += w + 2;
+        inner.width = inner.width.saturating_sub(w + 2);
+    }
+    let app = &*app;
+    let [row1, _, row3] = Layout::vertical([Constraint::Length(1); 3]).flex(Flex::Center).areas(inner);
 
     let pb = app.pb.as_ref();
     let item = pb.and_then(|p| p.item.as_ref());
